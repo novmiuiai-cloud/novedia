@@ -12,6 +12,9 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Generate Novedia App Icon
+        run: swift scripts/generate_icon.swift
+
       - name: Install XcodeGen
         run: brew install xcodegen
 
