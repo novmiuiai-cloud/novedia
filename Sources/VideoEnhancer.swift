@@ -27,10 +27,16 @@ final class VideoEnhancer: @unchecked Sendable {
     private var isCancelled = false
 
     init() {
+        // Matikan color management otomatis agar tidak terjadi double-gamma / kontras over
+        let options: [CIContextOption: Any] = [
+            .cacheIntermediates: false,
+            .workingColorSpace: NSNull(),
+            .outputColorSpace: NSNull()
+        ]
         if let device = MTLCreateSystemDefaultDevice() {
-            self.ciContext = CIContext(mtlDevice: device, options: [.cacheIntermediates: false])
+            self.ciContext = CIContext(mtlDevice: device, options: options)
         } else {
-            self.ciContext = CIContext(options: [.cacheIntermediates: false])
+            self.ciContext = CIContext(options: options)
         }
     }
 
@@ -85,6 +91,11 @@ final class VideoEnhancer: @unchecked Sendable {
             AVVideoCodecKey: AVVideoCodecType.h264,
             AVVideoWidthKey: targetWidth,
             AVVideoHeightKey: targetHeight,
+            AVVideoColorPropertiesKey: [
+                AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R_709_2,
+                AVVideoTransferFunctionKey: AVVideoTransferFunction_ITU_R_709_2,
+                AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_709_2
+            ],
             AVVideoCompressionPropertiesKey: [
                 AVVideoAverageBitRateKey: targetBitrate,
                 AVVideoProfileLevelKey: AVVideoProfileLevelH264HighAutoLevel
@@ -132,7 +143,6 @@ final class VideoEnhancer: @unchecked Sendable {
 
         let ciContext = self.ciContext
         let needsScale = (Int(naturalSize.width) != targetWidth || Int(naturalSize.height) != targetHeight)
-        let colorSpace = CGColorSpace(name: CGColorSpace.itur_709) ?? CGColorSpaceCreateDeviceRGB()
 
         try await Task.detached(priority: .userInitiated) {
             while reader.status == .reading {
@@ -157,24 +167,16 @@ final class VideoEnhancer: @unchecked Sendable {
                     guard let imageBuffer = CMSampleBufferGetImageBuffer(sampleBuffer),
                           let pool = adaptor.pixelBufferPool else { return }
 
-                    var ciImage = CIImage(cvPixelBuffer: imageBuffer)
+                    var ciImage = CIImage(cvPixelBuffer: imageBuffer, options: [.colorSpace: NSNull()])
 
-                    // 1. Noise Reduction Halus (Bersihkan kompresi tanpa bikin kulit plastik)
+                    // 1. Noise Reduction Halus (Bersihkan kompresi tanpa ubah warna)
                     let denoise = CIFilter.noiseReduction()
                     denoise.inputImage = ciImage
-                    denoise.noiseLevel = 0.01
-                    denoise.sharpness = 0.2
+                    denoise.noiseLevel = 0.012
+                    denoise.sharpness = 0.25
                     if let out = denoise.outputImage { ciImage = out }
 
-                    // 2. Warna & Kontras Natural (Tanpa toneCurve agar highlight/shadow aman)
-                    let color = CIFilter.colorControls()
-                    color.inputImage = ciImage
-                    color.contrast = 1.02
-                    color.saturation = 1.03
-                    color.brightness = 0.0
-                    if let out = color.outputImage { ciImage = out }
-
-                    // 3. Lanczos Scaling ke 1080p
+                    // 2. Lanczos Scaling ke 1080p
                     if needsScale {
                         let lanczos = CIFilter.lanczosScaleTransform()
                         lanczos.inputImage = ciImage
@@ -183,24 +185,18 @@ final class VideoEnhancer: @unchecked Sendable {
                         if let out = lanczos.outputImage { ciImage = out }
                     }
 
-                    // 4. Penajaman Natural (Bersih tanpa halo kasar)
+                    // 3. Penajaman Halus (Detail rambut & baju naik tanpa halo)
                     let sharpen = CIFilter.sharpenLuminance()
                     sharpen.inputImage = ciImage
-                    sharpen.sharpness = 0.28
+                    sharpen.sharpness = 0.35
                     sharpen.radius = 1.2
                     if let out = sharpen.outputImage { ciImage = out }
-
-                    let fineDetail = CIFilter.unsharpMask()
-                    fineDetail.inputImage = ciImage
-                    fineDetail.radius = 1.5
-                    fineDetail.intensity = 0.18
-                    if let out = fineDetail.outputImage { ciImage = out }
 
                     var outPixelBuffer: CVPixelBuffer?
                     CVPixelBufferPoolCreatePixelBuffer(nil, pool, &outPixelBuffer)
                     if let outBuf = outPixelBuffer {
                         let bounds = CGRect(x: 0, y: 0, width: targetWidth, height: targetHeight)
-                        ciContext.render(ciImage, to: outBuf, bounds: bounds, colorSpace: colorSpace)
+                        ciContext.render(ciImage, to: outBuf, bounds: bounds, colorSpace: nil)
                         adaptor.append(outBuf, withPresentationTime: pts)
                     }
                 }
