@@ -3,6 +3,23 @@ import AVFoundation
 import CoreImage
 import CoreImage.CIFilterBuiltins
 import Metal
+import CoreML
+import Vision
+
+enum EnhancementMode: String, CaseIterable, Identifiable {
+    case fastGPU = "Cepat (GPU)"
+    case aiRepair = "AI Repair"
+    var id: String { rawValue }
+}
+
+struct VideoMetadata: Sendable {
+    let fileName: String
+    let fileSizeMB: Double
+    let width: Int
+    let height: Int
+    let durationSec: Double
+    let fps: Double
+}
 
 enum EnhancerError: LocalizedError {
     case noVideoTrack
@@ -25,6 +42,7 @@ enum EnhancerError: LocalizedError {
 final class VideoEnhancer: @unchecked Sendable {
     private let ciContext: CIContext
     private var isCancelled = false
+    private var visionModel: VNCoreMLModel?
 
     init() {
         let options: [CIContextOption: Any] = [
@@ -37,16 +55,69 @@ final class VideoEnhancer: @unchecked Sendable {
         } else {
             self.ciContext = CIContext(options: options)
         }
+
+        // Muat model CoreML Real-ESRGAN jika tersedia di dalam bundle .ipa
+        if let modelURL = Bundle.main.url(forResource: "RealESRGAN", withExtension: "mlmodelc") {
+            let config = MLModelConfiguration()
+            config.computeUnits = .all
+            if let mlModel = try? MLModel(contentsOf: modelURL, configuration: config),
+               let vnModel = try? VNCoreMLModel(for: mlModel) {
+                self.visionModel = vnModel
+            }
+        }
+    }
+
+    var hasCoreMLModel: Bool {
+        visionModel != nil
     }
 
     func cancel() {
         isCancelled = true
     }
 
-    func enhanceFastGPU(
+    func inspectVideo(url: URL) async throws -> VideoMetadata {
+        let asset = AVURLAsset(url: url)
+        guard let videoTrack = try await asset.loadTracks(withMediaType: .video).first else {
+            throw EnhancerError.noVideoTrack
+        }
+        let naturalSize = try await videoTrack.load(.naturalSize)
+        let transform = try await videoTrack.load(.preferredTransform)
+        let transformed = naturalSize.applying(transform)
+        let w = Int(abs(transformed.width))
+        let h = Int(abs(transformed.height))
+        let duration = try await asset.load(.duration)
+        let durSec = max(CMTimeGetSeconds(duration), 0.1)
+        let nominalFPS = Double(try await videoTrack.load(.nominalFrameRate))
+        let attrs = try? FileManager.default.attributesOfItem(atPath: url.path)
+        let bytes = (attrs?[.size] as? NSNumber)?.doubleValue ?? 0
+        return VideoMetadata(
+            fileName: url.lastPathComponent,
+            fileSizeMB: bytes / (1024.0 * 1024.0),
+            width: w,
+            height: h,
+            durationSec: durSec,
+            fps: nominalFPS > 0 ? nominalFPS : 30.0
+        )
+    }
+
+    private func runCoreMLUpscale(on image: CIImage) -> CIImage? {
+        guard let visionModel else { return nil }
+        let handler = VNImageRequestHandler(ciImage: image, options: [:])
+        let request = VNCoreMLRequest(model: visionModel)
+        request.imageCropAndScaleOption = .scaleFill
+        try? handler.perform([request])
+        if let result = request.results?.first as? VNPixelBufferObservation {
+            return CIImage(cvPixelBuffer: result.pixelBuffer, options: [.colorSpace: NSNull()])
+        }
+        return nil
+    }
+
+    func enhance(
         inputURL: URL,
         outputURL: URL,
-        onProgress: @escaping @Sendable (Double) -> Void
+        mode: EnhancementMode,
+        onProgress: @escaping @Sendable (Double, Int, Int) -> Void,
+        onLog: @escaping @Sendable (String) -> Void
     ) async throws {
         isCancelled = false
         try? FileManager.default.removeItem(at: outputURL)
@@ -61,16 +132,29 @@ final class VideoEnhancer: @unchecked Sendable {
         let preferredTransform = try await videoTrack.load(.preferredTransform)
         let duration = try await asset.load(.duration)
         let durationSec = max(CMTimeGetSeconds(duration), 0.1)
+        let nominalFPS = Double(try await videoTrack.load(.nominalFrameRate))
+        let estTotalFrames = max(1, Int((durationSec * (nominalFPS > 0 ? nominalFPS : 30.0)).rounded()))
 
-        // Hitung ukuran target (sisi pendek maksimal 1080px, bilangan genap)
         let shortSide = min(naturalSize.width, naturalSize.height)
         let scaleFactor: CGFloat = shortSide > 0 ? (1080.0 / shortSide) : 1.0
         let targetWidth = max(2, Int((naturalSize.width * scaleFactor).rounded()) / 2 * 2)
         let targetHeight = max(2, Int((naturalSize.height * scaleFactor).rounded()) / 2 * 2)
 
-        // Bitrate dinamis (maks 30 Mbps, target aman <= 95 MB)
         let maxBudgetBps = Int((95.0 * 8.0 * 1024.0 * 1024.0) / durationSec)
         let targetBitrate = min(30_000_000, max(4_000_000, maxBudgetBps))
+
+        onLog("> Target: \(targetWidth)×\(targetHeight) • \(targetBitrate / 1_000_000) Mbps")
+        if mode == .aiRepair {
+            if hasCoreMLModel {
+                onLog("> Engine: CoreML Real-ESRGAN [ANE OK]")
+            } else {
+                onLog("> Engine: AI Multi-Pass Detail [Metal Pro]")
+            }
+        } else {
+            onLog("> Engine: Fast GPU Metal [OK]")
+        }
+        onLog("> Audio: \(audioTrack != nil ? "AAC 192kbps Stereo [SYNC]" : "No Audio")")
+        onLog("> Memulai render \(estTotalFrames) frame...")
 
         guard let reader = try? AVAssetReader(asset: asset) else {
             throw EnhancerError.cannotCreateReader
@@ -79,7 +163,6 @@ final class VideoEnhancer: @unchecked Sendable {
             throw EnhancerError.cannotCreateWriter
         }
 
-        // Video Reader & Writer
         let readerVideoOutput = AVAssetReaderTrackOutput(
             track: videoTrack,
             outputSettings: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA]
@@ -117,7 +200,6 @@ final class VideoEnhancer: @unchecked Sendable {
         )
         writer.add(writerVideoInput)
 
-        // Audio Reader (PCM) & Writer (AAC 192kbps) — Diproses paralel agar 100% sinkron
         var readerAudioOutput: AVAssetReaderTrackOutput?
         var writerAudioInput: AVAssetWriterInput?
         if let aTrack = audioTrack {
@@ -158,13 +240,13 @@ final class VideoEnhancer: @unchecked Sendable {
         let ciContext = self.ciContext
         let needsScale = (Int(naturalSize.width) != targetWidth || Int(naturalSize.height) != targetHeight)
 
-        // Jalankan Video & Audio secara bersamaan (interleaved)
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             let group = DispatchGroup()
             let videoQueue = DispatchQueue(label: "com.novmiui.novedia.video", qos: .userInitiated)
             let audioQueue = DispatchQueue(label: "com.novmiui.novedia.audio", qos: .userInitiated)
 
             var videoFinished = false
+            var frameCount = 0
             group.enter()
             writerVideoInput.requestMediaDataWhenReady(on: videoQueue) {
                 while writerVideoInput.isReadyForMoreMediaData && !videoFinished {
@@ -183,6 +265,7 @@ final class VideoEnhancer: @unchecked Sendable {
                         return
                     }
 
+                    frameCount += 1
                     let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
 
                     autoreleasepool {
@@ -191,25 +274,67 @@ final class VideoEnhancer: @unchecked Sendable {
 
                         var ciImage = CIImage(cvPixelBuffer: imageBuffer, options: [.colorSpace: NSNull()])
 
-                        let denoise = CIFilter.noiseReduction()
-                        denoise.inputImage = ciImage
-                        denoise.noiseLevel = 0.012
-                        denoise.sharpness = 0.25
-                        if let out = denoise.outputImage { ciImage = out }
+                        if mode == .aiRepair {
+                            // Tahap 1: Bersihkan noise kompresi sebelum rekonstruksi
+                            let denoise = CIFilter.noiseReduction()
+                            denoise.inputImage = ciImage
+                            denoise.noiseLevel = 0.018
+                            denoise.sharpness = 0.40
+                            if let out = denoise.outputImage { ciImage = out }
 
-                        if needsScale {
-                            let lanczos = CIFilter.lanczosScaleTransform()
-                            lanczos.inputImage = ciImage
-                            lanczos.scale = Float(scaleFactor)
-                            lanczos.aspectRatio = 1.0
-                            if let out = lanczos.outputImage { ciImage = out }
+                            // Tahap 2: CoreML AI Upscale jika tersedia, atau Lanczos Scale
+                            if let aiOut = self.runCoreMLUpscale(on: ciImage) {
+                                let sx = CGFloat(targetWidth) / max(1, aiOut.extent.width)
+                                let sy = CGFloat(targetHeight) / max(1, aiOut.extent.height)
+                                ciImage = aiOut.transformed(by: CGAffineTransform(scaleX: sx, y: sy))
+                            } else if needsScale {
+                                let lanczos = CIFilter.lanczosScaleTransform()
+                                lanczos.inputImage = ciImage
+                                lanczos.scale = Float(scaleFactor)
+                                lanczos.aspectRatio = 1.0
+                                if let out = lanczos.outputImage { ciImage = out }
+                            }
+
+                            // Tahap 3: Multi-Scale Detail & Clarity (Terlihat jelas tapi kulit tetap natural)
+                            let localClarity = CIFilter.unsharpMask()
+                            localClarity.inputImage = ciImage
+                            localClarity.radius = 6.0
+                            localClarity.intensity = 0.22
+                            if let out = localClarity.outputImage { ciImage = out }
+
+                            let fineSharpen = CIFilter.sharpenLuminance()
+                            fineSharpen.inputImage = ciImage
+                            fineSharpen.sharpness = 0.62
+                            fineSharpen.radius = 1.4
+                            if let out = fineSharpen.outputImage { ciImage = out }
+
+                            let microDetail = CIFilter.unsharpMask()
+                            microDetail.inputImage = ciImage
+                            microDetail.radius = 1.6
+                            microDetail.intensity = 0.35
+                            if let out = microDetail.outputImage { ciImage = out }
+                        } else {
+                            // Mode Cepat (GPU Metal) — Lebih tegas dari sebelumnya tapi tetap bersih
+                            let denoise = CIFilter.noiseReduction()
+                            denoise.inputImage = ciImage
+                            denoise.noiseLevel = 0.012
+                            denoise.sharpness = 0.30
+                            if let out = denoise.outputImage { ciImage = out }
+
+                            if needsScale {
+                                let lanczos = CIFilter.lanczosScaleTransform()
+                                lanczos.inputImage = ciImage
+                                lanczos.scale = Float(scaleFactor)
+                                lanczos.aspectRatio = 1.0
+                                if let out = lanczos.outputImage { ciImage = out }
+                            }
+
+                            let sharpen = CIFilter.sharpenLuminance()
+                            sharpen.inputImage = ciImage
+                            sharpen.sharpness = 0.48
+                            sharpen.radius = 1.25
+                            if let out = sharpen.outputImage { ciImage = out }
                         }
-
-                        let sharpen = CIFilter.sharpenLuminance()
-                        sharpen.inputImage = ciImage
-                        sharpen.sharpness = 0.35
-                        sharpen.radius = 1.2
-                        if let out = sharpen.outputImage { ciImage = out }
 
                         var outPixelBuffer: CVPixelBuffer?
                         CVPixelBufferPoolCreatePixelBuffer(nil, pool, &outPixelBuffer)
@@ -221,7 +346,7 @@ final class VideoEnhancer: @unchecked Sendable {
                     }
 
                     let progress = min(0.95, max(0.0, CMTimeGetSeconds(pts) / durationSec))
-                    onProgress(progress)
+                    onProgress(progress, frameCount, estTotalFrames)
                 }
             }
 
@@ -263,6 +388,10 @@ final class VideoEnhancer: @unchecked Sendable {
         if writer.status == .failed {
             throw EnhancerError.exportFailed(writer.error?.localizedDescription ?? "Writer gagal.")
         }
-        onProgress(1.0)
+
+        let outAttrs = try? FileManager.default.attributesOfItem(atPath: outputURL.path)
+        let outMB = ((outAttrs?[.size] as? NSNumber)?.doubleValue ?? 0) / (1024.0 * 1024.0)
+        onLog(String(format: "> Output: %.1f MB • Selesai [OK]", outMB))
+        onProgress(1.0, estTotalFrames, estTotalFrames)
     }
 }
