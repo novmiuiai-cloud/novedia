@@ -12,6 +12,17 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Setup Python for CoreML Conversion
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Build Real-ESRGAN v3 CoreML Model (FP16)
+        run: |
+          python3 -m pip install --upgrade pip
+          python3 -m pip install "numpy<2" torch==2.2.2 coremltools==7.2
+          python3 scripts/build_realesrgan_coreml.py
+
       - name: Generate Novedia App Icon
         run: swift scripts/generate_icon.swift
 

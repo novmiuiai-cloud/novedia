@@ -28,7 +28,7 @@ struct ContentView: View {
     @State private var totalFrames = 0
     @State private var statusTitle = "Siap memproses video"
     @State private var logs: [String] = [
-        "> Novedia Engine v3.0 • OFFLINE",
+        "> Novedia Engine v4.0 (HEVC + ANE) • OFFLINE",
         "> Mode: GPU Metal + AI Detail Restoration",
         "> Limit: 1080p • < 100 MB • Audio Sync",
         "> Menunggu video dari galeri..."
@@ -45,7 +45,7 @@ struct ContentView: View {
                         .foregroundStyle(.cyan)
                     Text("Novedia")
                         .font(.title.bold())
-                    Text("NOVEDIA ENGINE V3 • OFFLINE")
+                    Text("NOVEDIA ENGINE V4 • MAXIMAL • OFFLINE")
                         .font(.caption2.monospaced())
                         .tracking(1.5)
                         .foregroundStyle(.secondary)

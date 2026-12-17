@@ -56,7 +56,6 @@ final class VideoEnhancer: @unchecked Sendable {
             self.ciContext = CIContext(options: options)
         }
 
-        // Muat model CoreML Real-ESRGAN jika tersedia di dalam bundle .ipa
         if let modelURL = Bundle.main.url(forResource: "RealESRGAN", withExtension: "mlmodelc") {
             let config = MLModelConfiguration()
             config.computeUnits = .all
@@ -100,9 +99,10 @@ final class VideoEnhancer: @unchecked Sendable {
         )
     }
 
-    private func runCoreMLUpscale(on image: CIImage) -> CIImage? {
+    private func runSingleTile(_ tile: CIImage) -> CIImage? {
         guard let visionModel else { return nil }
-        let handler = VNImageRequestHandler(ciImage: image, options: [:])
+        let normalized = tile.transformed(by: CGAffineTransform(translationX: -tile.extent.origin.x, y: -tile.extent.origin.y))
+        let handler = VNImageRequestHandler(ciImage: normalized, options: [:])
         let request = VNCoreMLRequest(model: visionModel)
         request.imageCropAndScaleOption = .scaleFill
         try? handler.perform([request])
@@ -110,6 +110,55 @@ final class VideoEnhancer: @unchecked Sendable {
             return CIImage(cvPixelBuffer: result.pixelBuffer, options: [.colorSpace: NSNull()])
         }
         return nil
+    }
+
+    private func runSmartTiledAI(on image: CIImage, targetWidth: Int, targetHeight: Int) -> CIImage? {
+        guard visionModel != nil else { return nil }
+        let ext = image.extent
+        let tw = CGFloat(targetWidth)
+        let th = CGFloat(targetHeight)
+
+        if ext.height >= ext.width {
+            // Video potret: bagi 2 area atas & bawah agar detail penuh di 1080p
+            let halfH = ext.height / 2.0
+            let bottomRect = CGRect(x: ext.minX, y: ext.minY, width: ext.width, height: halfH)
+            let topRect = CGRect(x: ext.minX, y: ext.minY + halfH, width: ext.width, height: ext.height - halfH)
+
+            guard let aiBottom = runSingleTile(image.cropped(to: bottomRect)),
+                  let aiTop = runSingleTile(image.cropped(to: topRect)) else { return nil }
+
+            let halfTargetH = th / 2.0
+            let scaledBottom = aiBottom.transformed(by: CGAffineTransform(
+                scaleX: tw / max(1, aiBottom.extent.width),
+                y: halfTargetH / max(1, aiBottom.extent.height)
+            ))
+            let scaledTop = aiTop.transformed(by: CGAffineTransform(
+                scaleX: tw / max(1, aiTop.extent.width),
+                y: (th - halfTargetH) / max(1, aiTop.extent.height)
+            )).transformed(by: CGAffineTransform(translationX: 0, y: halfTargetH))
+
+            return scaledTop.composited(over: scaledBottom)
+        } else {
+            // Video lanskap: bagi 2 area kiri & kanan
+            let halfW = ext.width / 2.0
+            let leftRect = CGRect(x: ext.minX, y: ext.minY, width: halfW, height: ext.height)
+            let rightRect = CGRect(x: ext.minX + halfW, y: ext.minY, width: ext.width - halfW, height: ext.height)
+
+            guard let aiLeft = runSingleTile(image.cropped(to: leftRect)),
+                  let aiRight = runSingleTile(image.cropped(to: rightRect)) else { return nil }
+
+            let halfTargetW = tw / 2.0
+            let scaledLeft = aiLeft.transformed(by: CGAffineTransform(
+                scaleX: halfTargetW / max(1, aiLeft.extent.width),
+                y: th / max(1, aiLeft.extent.height)
+            ))
+            let scaledRight = aiRight.transformed(by: CGAffineTransform(
+                scaleX: (tw - halfTargetW) / max(1, aiRight.extent.width),
+                y: th / max(1, aiRight.extent.height)
+            )).transformed(by: CGAffineTransform(translationX: halfTargetW, y: 0))
+
+            return scaledRight.composited(over: scaledLeft)
+        }
     }
 
     func enhance(
@@ -141,12 +190,12 @@ final class VideoEnhancer: @unchecked Sendable {
         let targetHeight = max(2, Int((naturalSize.height * scaleFactor).rounded()) / 2 * 2)
 
         let maxBudgetBps = Int((95.0 * 8.0 * 1024.0 * 1024.0) / durationSec)
-        let targetBitrate = min(30_000_000, max(4_000_000, maxBudgetBps))
+        let targetBitrate = min(24_000_000, max(4_000_000, maxBudgetBps))
 
-        onLog("> Target: \(targetWidth)×\(targetHeight) • \(targetBitrate / 1_000_000) Mbps")
+        onLog("> Target: \(targetWidth)×\(targetHeight) • HEVC \(targetBitrate / 1_000_000) Mbps")
         if mode == .aiRepair {
             if hasCoreMLModel {
-                onLog("> Engine: CoreML Real-ESRGAN [ANE OK]")
+                onLog("> Engine: CoreML Real-ESRGAN v3 [ANE OK]")
             } else {
                 onLog("> Engine: AI Multi-Pass Detail [Metal Pro]")
             }
@@ -171,7 +220,7 @@ final class VideoEnhancer: @unchecked Sendable {
         reader.add(readerVideoOutput)
 
         let writerVideoSettings: [String: Any] = [
-            AVVideoCodecKey: AVVideoCodecType.h264,
+            AVVideoCodecKey: AVVideoCodecType.hevc,
             AVVideoWidthKey: targetWidth,
             AVVideoHeightKey: targetHeight,
             AVVideoColorPropertiesKey: [
@@ -180,8 +229,7 @@ final class VideoEnhancer: @unchecked Sendable {
                 AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_709_2
             ],
             AVVideoCompressionPropertiesKey: [
-                AVVideoAverageBitRateKey: targetBitrate,
-                AVVideoProfileLevelKey: AVVideoProfileLevelH264HighAutoLevel
+                AVVideoAverageBitRateKey: targetBitrate
             ]
         ]
         let writerVideoInput = AVAssetWriterInput(mediaType: .video, outputSettings: writerVideoSettings)
@@ -275,46 +323,30 @@ final class VideoEnhancer: @unchecked Sendable {
                         var ciImage = CIImage(cvPixelBuffer: imageBuffer, options: [.colorSpace: NSNull()])
 
                         if mode == .aiRepair {
-                            // Tahap 1: Bersihkan noise kompresi sebelum rekonstruksi
-                            let denoise = CIFilter.noiseReduction()
-                            denoise.inputImage = ciImage
-                            denoise.noiseLevel = 0.018
-                            denoise.sharpness = 0.40
-                            if let out = denoise.outputImage { ciImage = out }
+                            if let aiOut = self.runSmartTiledAI(on: ciImage, targetWidth: targetWidth, targetHeight: targetHeight) {
+                                ciImage = aiOut
+                            } else {
+                                let denoise = CIFilter.noiseReduction()
+                                denoise.inputImage = ciImage
+                                denoise.noiseLevel = 0.018
+                                denoise.sharpness = 0.40
+                                if let out = denoise.outputImage { ciImage = out }
 
-                            // Tahap 2: CoreML AI Upscale jika tersedia, atau Lanczos Scale
-                            if let aiOut = self.runCoreMLUpscale(on: ciImage) {
-                                let sx = CGFloat(targetWidth) / max(1, aiOut.extent.width)
-                                let sy = CGFloat(targetHeight) / max(1, aiOut.extent.height)
-                                ciImage = aiOut.transformed(by: CGAffineTransform(scaleX: sx, y: sy))
-                            } else if needsScale {
-                                let lanczos = CIFilter.lanczosScaleTransform()
-                                lanczos.inputImage = ciImage
-                                lanczos.scale = Float(scaleFactor)
-                                lanczos.aspectRatio = 1.0
-                                if let out = lanczos.outputImage { ciImage = out }
+                                if needsScale {
+                                    let lanczos = CIFilter.lanczosScaleTransform()
+                                    lanczos.inputImage = ciImage
+                                    lanczos.scale = Float(scaleFactor)
+                                    lanczos.aspectRatio = 1.0
+                                    if let out = lanczos.outputImage { ciImage = out }
+                                }
+
+                                let fineSharpen = CIFilter.sharpenLuminance()
+                                fineSharpen.inputImage = ciImage
+                                fineSharpen.sharpness = 0.60
+                                fineSharpen.radius = 1.4
+                                if let out = fineSharpen.outputImage { ciImage = out }
                             }
-
-                            // Tahap 3: Multi-Scale Detail & Clarity (Terlihat jelas tapi kulit tetap natural)
-                            let localClarity = CIFilter.unsharpMask()
-                            localClarity.inputImage = ciImage
-                            localClarity.radius = 6.0
-                            localClarity.intensity = 0.22
-                            if let out = localClarity.outputImage { ciImage = out }
-
-                            let fineSharpen = CIFilter.sharpenLuminance()
-                            fineSharpen.inputImage = ciImage
-                            fineSharpen.sharpness = 0.62
-                            fineSharpen.radius = 1.4
-                            if let out = fineSharpen.outputImage { ciImage = out }
-
-                            let microDetail = CIFilter.unsharpMask()
-                            microDetail.inputImage = ciImage
-                            microDetail.radius = 1.6
-                            microDetail.intensity = 0.35
-                            if let out = microDetail.outputImage { ciImage = out }
                         } else {
-                            // Mode Cepat (GPU Metal) — Lebih tegas dari sebelumnya tapi tetap bersih
                             let denoise = CIFilter.noiseReduction()
                             denoise.inputImage = ciImage
                             denoise.noiseLevel = 0.012
@@ -391,7 +423,7 @@ final class VideoEnhancer: @unchecked Sendable {
 
         let outAttrs = try? FileManager.default.attributesOfItem(atPath: outputURL.path)
         let outMB = ((outAttrs?[.size] as? NSNumber)?.doubleValue ?? 0) / (1024.0 * 1024.0)
-        onLog(String(format: "> Output: %.1f MB • Selesai [OK]", outMB))
+        onLog(String(format: "> Output: %.1f MB • HEVC Selesai [OK]", outMB))
         onProgress(1.0, estTotalFrames, estTotalFrames)
     }
 }
