@@ -74,7 +74,6 @@ final class VideoEnhancer: @unchecked Sendable {
             throw EnhancerError.cannotCreateWriter
         }
 
-        // Video Reader
         let readerVideoSettings: [String: Any] = [
             kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA
         ]
@@ -82,7 +81,6 @@ final class VideoEnhancer: @unchecked Sendable {
         readerVideoOutput.alwaysCopiesSampleData = false
         reader.add(readerVideoOutput)
 
-        // Video Writer
         let writerVideoSettings: [String: Any] = [
             AVVideoCodecKey: AVVideoCodecType.h264,
             AVVideoWidthKey: targetWidth,
@@ -134,9 +132,9 @@ final class VideoEnhancer: @unchecked Sendable {
 
         let ciContext = self.ciContext
         let needsScale = (Int(naturalSize.width) != targetWidth || Int(naturalSize.height) != targetHeight)
+        let colorSpace = CGColorSpace(name: CGColorSpace.itur_709) ?? CGColorSpaceCreateDeviceRGB()
 
         try await Task.detached(priority: .userInitiated) {
-            // Proses Video Frame-by-Frame (Hemat RAM)
             while reader.status == .reading {
                 if self.isCancelled {
                     reader.cancelReading()
@@ -161,38 +159,22 @@ final class VideoEnhancer: @unchecked Sendable {
 
                     var ciImage = CIImage(cvPixelBuffer: imageBuffer)
 
-                    // 1. Noise Reduction (Redam artefak kompresi)
+                    // 1. Noise Reduction Halus (Bersihkan kompresi tanpa bikin kulit plastik)
                     let denoise = CIFilter.noiseReduction()
                     denoise.inputImage = ciImage
-                    denoise.noiseLevel = 0.015
-                    denoise.sharpness = 0.35
+                    denoise.noiseLevel = 0.01
+                    denoise.sharpness = 0.2
                     if let out = denoise.outputImage { ciImage = out }
 
-                    // 2. Local Clarity / Dehaze
-                    let dehaze = CIFilter.unsharpMask()
-                    dehaze.inputImage = ciImage
-                    dehaze.radius = 12.0
-                    dehaze.intensity = 0.25
-                    if let out = dehaze.outputImage { ciImage = out }
-
-                    // 3. Kurva Nada & Warna Natural
-                    let curve = CIFilter.toneCurve()
-                    curve.inputImage = ciImage
-                    curve.point0 = CGPoint(x: 0.0, y: 0.0)
-                    curve.point1 = CGPoint(x: 0.12, y: 0.085)
-                    curve.point2 = CGPoint(x: 0.5, y: 0.515)
-                    curve.point3 = CGPoint(x: 0.85, y: 0.885)
-                    curve.point4 = CGPoint(x: 1.0, y: 1.0)
-                    if let out = curve.outputImage { ciImage = out }
-
+                    // 2. Warna & Kontras Natural (Tanpa toneCurve agar highlight/shadow aman)
                     let color = CIFilter.colorControls()
                     color.inputImage = ciImage
-                    color.contrast = 1.05
-                    color.saturation = 1.08
-                    color.brightness = 0.005
+                    color.contrast = 1.02
+                    color.saturation = 1.03
+                    color.brightness = 0.0
                     if let out = color.outputImage { ciImage = out }
 
-                    // 4. Lanczos Scaling ke 1080p
+                    // 3. Lanczos Scaling ke 1080p
                     if needsScale {
                         let lanczos = CIFilter.lanczosScaleTransform()
                         lanczos.inputImage = ciImage
@@ -201,24 +183,24 @@ final class VideoEnhancer: @unchecked Sendable {
                         if let out = lanczos.outputImage { ciImage = out }
                     }
 
-                    // 5. Dual-Stage Adaptive Detail
+                    // 4. Penajaman Natural (Bersih tanpa halo kasar)
                     let sharpen = CIFilter.sharpenLuminance()
                     sharpen.inputImage = ciImage
-                    sharpen.sharpness = 0.62
-                    sharpen.radius = 1.5
+                    sharpen.sharpness = 0.28
+                    sharpen.radius = 1.2
                     if let out = sharpen.outputImage { ciImage = out }
 
                     let fineDetail = CIFilter.unsharpMask()
                     fineDetail.inputImage = ciImage
-                    fineDetail.radius = 2.0
-                    fineDetail.intensity = 0.42
+                    fineDetail.radius = 1.5
+                    fineDetail.intensity = 0.18
                     if let out = fineDetail.outputImage { ciImage = out }
 
                     var outPixelBuffer: CVPixelBuffer?
                     CVPixelBufferPoolCreatePixelBuffer(nil, pool, &outPixelBuffer)
                     if let outBuf = outPixelBuffer {
                         let bounds = CGRect(x: 0, y: 0, width: targetWidth, height: targetHeight)
-                        ciContext.render(ciImage, to: outBuf, bounds: bounds, colorSpace: CGColorSpaceCreateDeviceRGB())
+                        ciContext.render(ciImage, to: outBuf, bounds: bounds, colorSpace: colorSpace)
                         adaptor.append(outBuf, withPresentationTime: pts)
                     }
                 }
@@ -229,7 +211,6 @@ final class VideoEnhancer: @unchecked Sendable {
 
             writerVideoInput.markAsFinished()
 
-            // Salin Audio Asli (Pass-through)
             if let rAudio = readerAudioOutput, let wAudio = writerAudioInput {
                 while let audioSample = rAudio.copyNextSampleBuffer() {
                     if self.isCancelled {
