@@ -27,7 +27,6 @@ final class VideoEnhancer: @unchecked Sendable {
     private var isCancelled = false
 
     init() {
-        // Matikan color management otomatis agar tidak terjadi double-gamma / kontras over
         let options: [CIContextOption: Any] = [
             .cacheIntermediates: false,
             .workingColorSpace: NSNull(),
@@ -69,7 +68,7 @@ final class VideoEnhancer: @unchecked Sendable {
         let targetWidth = max(2, Int((naturalSize.width * scaleFactor).rounded()) / 2 * 2)
         let targetHeight = max(2, Int((naturalSize.height * scaleFactor).rounded()) / 2 * 2)
 
-        // Hitung bitrate dinamis (maks 30 Mbps, target aman <= 95 MB)
+        // Bitrate dinamis (maks 30 Mbps, target aman <= 95 MB)
         let maxBudgetBps = Int((95.0 * 8.0 * 1024.0 * 1024.0) / durationSec)
         let targetBitrate = min(30_000_000, max(4_000_000, maxBudgetBps))
 
@@ -80,10 +79,11 @@ final class VideoEnhancer: @unchecked Sendable {
             throw EnhancerError.cannotCreateWriter
         }
 
-        let readerVideoSettings: [String: Any] = [
-            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA
-        ]
-        let readerVideoOutput = AVAssetReaderTrackOutput(track: videoTrack, outputSettings: readerVideoSettings)
+        // Video Reader & Writer
+        let readerVideoOutput = AVAssetReaderTrackOutput(
+            track: videoTrack,
+            outputSettings: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA]
+        )
         readerVideoOutput.alwaysCopiesSampleData = false
         reader.add(readerVideoOutput)
 
@@ -117,17 +117,31 @@ final class VideoEnhancer: @unchecked Sendable {
         )
         writer.add(writerVideoInput)
 
-        // Audio Pass-through (100% Lossless)
+        // Audio Reader (PCM) & Writer (AAC 192kbps) — Diproses paralel agar 100% sinkron
         var readerAudioOutput: AVAssetReaderTrackOutput?
         var writerAudioInput: AVAssetWriterInput?
         if let aTrack = audioTrack {
-            let rAudio = AVAssetReaderTrackOutput(track: aTrack, outputSettings: nil)
+            let audioReadSettings: [String: Any] = [
+                AVFormatIDKey: kAudioFormatLinearPCM,
+                AVLinearPCMBitDepthKey: 16,
+                AVLinearPCMIsBigEndianKey: false,
+                AVLinearPCMIsFloatKey: false,
+                AVLinearPCMIsNonInterleaved: false
+            ]
+            let rAudio = AVAssetReaderTrackOutput(track: aTrack, outputSettings: audioReadSettings)
             rAudio.alwaysCopiesSampleData = false
             if reader.canAdd(rAudio) {
                 reader.add(rAudio)
                 readerAudioOutput = rAudio
             }
-            let wAudio = AVAssetWriterInput(mediaType: .audio, outputSettings: nil)
+
+            let audioWriteSettings: [String: Any] = [
+                AVFormatIDKey: kAudioFormatMPEG4AAC,
+                AVNumberOfChannelsKey: 2,
+                AVSampleRateKey: 44100,
+                AVEncoderBitRateKey: 192_000
+            ]
+            let wAudio = AVAssetWriterInput(mediaType: .audio, outputSettings: audioWriteSettings)
             wAudio.expectsMediaDataInRealTime = false
             if writer.canAdd(wAudio) {
                 writer.add(wAudio)
@@ -144,84 +158,106 @@ final class VideoEnhancer: @unchecked Sendable {
         let ciContext = self.ciContext
         let needsScale = (Int(naturalSize.width) != targetWidth || Int(naturalSize.height) != targetHeight)
 
-        try await Task.detached(priority: .userInitiated) {
-            while reader.status == .reading {
-                if self.isCancelled {
-                    reader.cancelReading()
-                    writer.cancelWriting()
-                    throw EnhancerError.cancelled
-                }
+        // Jalankan Video & Audio secara bersamaan (interleaved)
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            let group = DispatchGroup()
+            let videoQueue = DispatchQueue(label: "com.novmiui.novedia.video", qos: .userInitiated)
+            let audioQueue = DispatchQueue(label: "com.novmiui.novedia.audio", qos: .userInitiated)
 
-                if !writerVideoInput.isReadyForMoreMediaData {
-                    Thread.sleep(forTimeInterval: 0.005)
-                    continue
-                }
-
-                guard let sampleBuffer = readerVideoOutput.copyNextSampleBuffer() else {
-                    break
-                }
-
-                let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
-
-                autoreleasepool {
-                    guard let imageBuffer = CMSampleBufferGetImageBuffer(sampleBuffer),
-                          let pool = adaptor.pixelBufferPool else { return }
-
-                    var ciImage = CIImage(cvPixelBuffer: imageBuffer, options: [.colorSpace: NSNull()])
-
-                    // 1. Noise Reduction Halus (Bersihkan kompresi tanpa ubah warna)
-                    let denoise = CIFilter.noiseReduction()
-                    denoise.inputImage = ciImage
-                    denoise.noiseLevel = 0.012
-                    denoise.sharpness = 0.25
-                    if let out = denoise.outputImage { ciImage = out }
-
-                    // 2. Lanczos Scaling ke 1080p
-                    if needsScale {
-                        let lanczos = CIFilter.lanczosScaleTransform()
-                        lanczos.inputImage = ciImage
-                        lanczos.scale = Float(scaleFactor)
-                        lanczos.aspectRatio = 1.0
-                        if let out = lanczos.outputImage { ciImage = out }
+            var videoFinished = false
+            group.enter()
+            writerVideoInput.requestMediaDataWhenReady(on: videoQueue) {
+                while writerVideoInput.isReadyForMoreMediaData && !videoFinished {
+                    if self.isCancelled {
+                        videoFinished = true
+                        writerVideoInput.markAsFinished()
+                        reader.cancelReading()
+                        group.leave()
+                        return
                     }
 
-                    // 3. Penajaman Halus (Detail rambut & baju naik tanpa halo)
-                    let sharpen = CIFilter.sharpenLuminance()
-                    sharpen.inputImage = ciImage
-                    sharpen.sharpness = 0.35
-                    sharpen.radius = 1.2
-                    if let out = sharpen.outputImage { ciImage = out }
-
-                    var outPixelBuffer: CVPixelBuffer?
-                    CVPixelBufferPoolCreatePixelBuffer(nil, pool, &outPixelBuffer)
-                    if let outBuf = outPixelBuffer {
-                        let bounds = CGRect(x: 0, y: 0, width: targetWidth, height: targetHeight)
-                        ciContext.render(ciImage, to: outBuf, bounds: bounds, colorSpace: nil)
-                        adaptor.append(outBuf, withPresentationTime: pts)
+                    guard let sampleBuffer = readerVideoOutput.copyNextSampleBuffer() else {
+                        videoFinished = true
+                        writerVideoInput.markAsFinished()
+                        group.leave()
+                        return
                     }
-                }
 
-                let progress = min(0.95, max(0.0, CMTimeGetSeconds(pts) / durationSec))
-                onProgress(progress)
+                    let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
+
+                    autoreleasepool {
+                        guard let imageBuffer = CMSampleBufferGetImageBuffer(sampleBuffer),
+                              let pool = adaptor.pixelBufferPool else { return }
+
+                        var ciImage = CIImage(cvPixelBuffer: imageBuffer, options: [.colorSpace: NSNull()])
+
+                        let denoise = CIFilter.noiseReduction()
+                        denoise.inputImage = ciImage
+                        denoise.noiseLevel = 0.012
+                        denoise.sharpness = 0.25
+                        if let out = denoise.outputImage { ciImage = out }
+
+                        if needsScale {
+                            let lanczos = CIFilter.lanczosScaleTransform()
+                            lanczos.inputImage = ciImage
+                            lanczos.scale = Float(scaleFactor)
+                            lanczos.aspectRatio = 1.0
+                            if let out = lanczos.outputImage { ciImage = out }
+                        }
+
+                        let sharpen = CIFilter.sharpenLuminance()
+                        sharpen.inputImage = ciImage
+                        sharpen.sharpness = 0.35
+                        sharpen.radius = 1.2
+                        if let out = sharpen.outputImage { ciImage = out }
+
+                        var outPixelBuffer: CVPixelBuffer?
+                        CVPixelBufferPoolCreatePixelBuffer(nil, pool, &outPixelBuffer)
+                        if let outBuf = outPixelBuffer {
+                            let bounds = CGRect(x: 0, y: 0, width: targetWidth, height: targetHeight)
+                            ciContext.render(ciImage, to: outBuf, bounds: bounds, colorSpace: nil)
+                            adaptor.append(outBuf, withPresentationTime: pts)
+                        }
+                    }
+
+                    let progress = min(0.95, max(0.0, CMTimeGetSeconds(pts) / durationSec))
+                    onProgress(progress)
+                }
             }
-
-            writerVideoInput.markAsFinished()
 
             if let rAudio = readerAudioOutput, let wAudio = writerAudioInput {
-                while let audioSample = rAudio.copyNextSampleBuffer() {
-                    if self.isCancelled {
-                        reader.cancelReading()
-                        writer.cancelWriting()
-                        throw EnhancerError.cancelled
+                var audioFinished = false
+                group.enter()
+                wAudio.requestMediaDataWhenReady(on: audioQueue) {
+                    while wAudio.isReadyForMoreMediaData && !audioFinished {
+                        if self.isCancelled {
+                            audioFinished = true
+                            wAudio.markAsFinished()
+                            group.leave()
+                            return
+                        }
+
+                        guard let audioSample = rAudio.copyNextSampleBuffer() else {
+                            audioFinished = true
+                            wAudio.markAsFinished()
+                            group.leave()
+                            return
+                        }
+
+                        wAudio.append(audioSample)
                     }
-                    while !wAudio.isReadyForMoreMediaData {
-                        Thread.sleep(forTimeInterval: 0.005)
-                    }
-                    wAudio.append(audioSample)
                 }
-                wAudio.markAsFinished()
             }
-        }.value
+
+            group.notify(queue: DispatchQueue.global(qos: .userInitiated)) {
+                if self.isCancelled {
+                    writer.cancelWriting()
+                    continuation.resume(throwing: EnhancerError.cancelled)
+                } else {
+                    continuation.resume(returning: ())
+                }
+            }
+        }
 
         await writer.finishWriting()
         if writer.status == .failed {
