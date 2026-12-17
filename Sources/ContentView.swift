@@ -28,7 +28,7 @@ struct ContentView: View {
     @State private var totalFrames = 0
     @State private var statusTitle = "Siap memproses video"
     @State private var logs: [String] = [
-        "> Novedia Engine v4.0 (HEVC + ANE) • OFFLINE",
+        "> Novedia Engine v4.0 • ANE + HEVC",
         "> Mode: GPU Metal + AI Detail Restoration",
         "> Limit: 1080p • < 100 MB • Audio Sync",
         "> Menunggu video dari galeri..."
@@ -43,9 +43,9 @@ struct ContentView: View {
                     Image(systemName: "sparkles.tv.fill")
                         .font(.system(size: 44))
                         .foregroundStyle(.cyan)
-                    Text("Novedia")
+                    Text("NOVEDIA")
                         .font(.title.bold())
-                    Text("NOVEDIA ENGINE V4 • MAXIMAL • OFFLINE")
+                    Text("NOVEDIA ENGINE V4 • MAXIMAL")
                         .font(.caption2.monospaced())
                         .tracking(1.5)
                         .foregroundStyle(.secondary)

@@ -102,7 +102,11 @@ final class VideoEnhancer: @unchecked Sendable {
     private func runSingleTile(_ tile: CIImage) -> CIImage? {
         guard let visionModel else { return nil }
         let normalized = tile.transformed(by: CGAffineTransform(translationX: -tile.extent.origin.x, y: -tile.extent.origin.y))
-        let handler = VNImageRequestHandler(ciImage: normalized, options: [:])
+        let rect = CGRect(origin: .zero, size: normalized.extent.size)
+        guard let cgImg = ciContext.createCGImage(normalized, from: rect, format: .RGBA8, colorSpace: CGColorSpaceCreateDeviceRGB()) else {
+            return nil
+        }
+        let handler = VNImageRequestHandler(cgImage: cgImg, options: [:])
         let request = VNCoreMLRequest(model: visionModel)
         request.imageCropAndScaleOption = .scaleFill
         try? handler.perform([request])
@@ -119,7 +123,6 @@ final class VideoEnhancer: @unchecked Sendable {
         let th = CGFloat(targetHeight)
 
         if ext.height >= ext.width {
-            // Video potret: bagi 2 area atas & bawah agar detail penuh di 1080p
             let halfH = ext.height / 2.0
             let bottomRect = CGRect(x: ext.minX, y: ext.minY, width: ext.width, height: halfH)
             let topRect = CGRect(x: ext.minX, y: ext.minY + halfH, width: ext.width, height: ext.height - halfH)
@@ -139,7 +142,6 @@ final class VideoEnhancer: @unchecked Sendable {
 
             return scaledTop.composited(over: scaledBottom)
         } else {
-            // Video lanskap: bagi 2 area kiri & kanan
             let halfW = ext.width / 2.0
             let leftRect = CGRect(x: ext.minX, y: ext.minY, width: halfW, height: ext.height)
             let rightRect = CGRect(x: ext.minX + halfW, y: ext.minY, width: ext.width - halfW, height: ext.height)
@@ -324,7 +326,19 @@ final class VideoEnhancer: @unchecked Sendable {
 
                         if mode == .aiRepair {
                             if let aiOut = self.runSmartTiledAI(on: ciImage, targetWidth: targetWidth, targetHeight: targetHeight) {
-                                ciImage = aiOut
+                                var baseImg = ciImage
+                                if needsScale {
+                                    let lanczos = CIFilter.lanczosScaleTransform()
+                                    lanczos.inputImage = baseImg
+                                    lanczos.scale = Float(scaleFactor)
+                                    lanczos.aspectRatio = 1.0
+                                    if let out = lanczos.outputImage { baseImg = out }
+                                }
+                                let blend = CIFilter.dissolveTransition()
+                                blend.inputImage = baseImg
+                                blend.targetImage = aiOut
+                                blend.time = 0.55
+                                ciImage = blend.outputImage ?? aiOut
                             } else {
                                 let denoise = CIFilter.noiseReduction()
                                 denoise.inputImage = ciImage
