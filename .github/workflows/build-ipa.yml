@@ -33,7 +33,7 @@ jobs:
           python3 scripts/build_realesrgan_coreml.py
 
       - name: Generate Novedia App Icon
-        run: swift scripts/generate_icon.swift
+        run: '[ -f Sources/Assets.xcassets/AppIcon.appiconset/AppIcon.png ] || swift scripts/generate_icon.swift'
 
       - name: Install XcodeGen
         run: HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
