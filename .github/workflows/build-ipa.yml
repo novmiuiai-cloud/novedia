@@ -12,12 +12,21 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Cache Real-ESRGAN CoreML Model
+        id: cache-coreml
+        uses: actions/cache@v4
+        with:
+          path: Sources/RealESRGAN.mlpackage
+          key: realesrgan-coreml-v1-${{ hashFiles('scripts/build_realesrgan_coreml.py') }}
+
       - name: Setup Python for CoreML Conversion
+        if: steps.cache-coreml.outputs.cache-hit != 'true'
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
 
       - name: Build Real-ESRGAN v3 CoreML Model (FP16)
+        if: steps.cache-coreml.outputs.cache-hit != 'true'
         run: |
           python3 -m pip install --upgrade pip
           python3 -m pip install "numpy<2" torch==2.2.2 coremltools==7.2
@@ -27,7 +36,7 @@ jobs:
         run: swift scripts/generate_icon.swift
 
       - name: Install XcodeGen
-        run: brew install xcodegen
+        run: HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
 
       - name: Generate Xcode project
         run: xcodegen generate
@@ -42,7 +51,7 @@ jobs:
             -derivedDataPath build \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGN_IDENTITY=""
+            CODE_SIGNING_IDENTITY=""
 
       - name: Package IPA
         run: |

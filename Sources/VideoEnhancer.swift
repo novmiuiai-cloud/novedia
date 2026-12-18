@@ -5,7 +5,6 @@ import CoreImage.CIFilterBuiltins
 import Metal
 import CoreML
 import Vision
-import UIKit
 
 enum EnhancementMode: String, CaseIterable, Identifiable {
     case fastGPU = "Cepat (GPU)"
@@ -100,47 +99,6 @@ final class VideoEnhancer: @unchecked Sendable {
         )
     }
 
-    func extractPreviewFrame(url: URL) async -> CGImage? {
-        let asset = AVURLAsset(url: url)
-        let duration = (try? await asset.load(.duration)) ?? .zero
-        let durSec = max(CMTimeGetSeconds(duration), 0.1)
-        let sampleTime = CMTime(seconds: min(1.0, durSec * 0.2), preferredTimescale: 600)
-
-        let generator = AVAssetImageGenerator(asset: asset)
-        generator.appliesPreferredTrackTransform = true
-        generator.maximumSize = CGSize(width: 720, height: 720)
-        generator.requestedTimeToleranceBefore = .positiveInfinity
-        generator.requestedTimeToleranceAfter = .positiveInfinity
-
-        return try? await withCheckedThrowingContinuation { continuation in
-            generator.generateCGImageAsynchronously(for: sampleTime) { cgImage, _, error in
-                if let cgImage {
-                    continuation.resume(returning: cgImage)
-                } else {
-                    continuation.resume(throwing: error ?? EnhancerError.cannotCreateReader)
-                }
-            }
-        }
-    }
-
-    func renderPreview(
-        baseCGImage: CGImage,
-        lut: ParsedLUT?,
-        isLUTEnabled: Bool,
-        intensity: Double
-    ) -> UIImage {
-        let baseCI = CIImage(cgImage: baseCGImage, options: [.colorSpace: NSNull()])
-        var outCI = baseCI
-        if isLUTEnabled, let lut, intensity > 0.001 {
-            outCI = LUTManager.applyLUT(to: baseCI, lut: lut, intensity: intensity)
-        }
-        let rect = CGRect(origin: .zero, size: baseCI.extent.size)
-        if let cgOut = ciContext.createCGImage(outCI, from: rect, format: .RGBA8, colorSpace: CGColorSpaceCreateDeviceRGB()) {
-            return UIImage(cgImage: cgOut)
-        }
-        return UIImage(cgImage: baseCGImage)
-    }
-
     private func runSingleTile(_ tile: CIImage) -> CIImage? {
         guard let visionModel else { return nil }
         let normalized = tile.transformed(by: CGAffineTransform(translationX: -tile.extent.origin.x, y: -tile.extent.origin.y))
@@ -209,8 +167,6 @@ final class VideoEnhancer: @unchecked Sendable {
         inputURL: URL,
         outputURL: URL,
         mode: EnhancementMode,
-        lut: ParsedLUT?,
-        lutIntensity: Double,
         onProgress: @escaping @Sendable (Double, Int, Int) -> Void,
         onLog: @escaping @Sendable (String) -> Void
     ) async throws {
@@ -247,11 +203,6 @@ final class VideoEnhancer: @unchecked Sendable {
             }
         } else {
             onLog("> Engine: Fast GPU Metal [OK]")
-        }
-        if let lut, lutIntensity > 0.001 {
-            onLog("> LUT: \(lut.name) (\(Int((lutIntensity * 100).rounded()))%) [ON]")
-        } else {
-            onLog("> LUT: OFF")
         }
         onLog("> Audio: \(audioTrack != nil ? "AAC 192kbps Stereo [SYNC]" : "No Audio")")
         onLog("> Memulai render \(estTotalFrames) frame...")
@@ -429,11 +380,6 @@ final class VideoEnhancer: @unchecked Sendable {
                             sharpen.sharpness = 0.48
                             sharpen.radius = 1.25
                             if let out = sharpen.outputImage { ciImage = out }
-                        }
-
-                        // Terapkan Manual LUT (.cube) di tahap akhir (bebas double-gamma)
-                        if let lut, lutIntensity > 0.001 {
-                            ciImage = LUTManager.applyLUT(to: ciImage, lut: lut, intensity: lutIntensity)
                         }
 
                         var outPixelBuffer: CVPixelBuffer?
