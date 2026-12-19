@@ -2,6 +2,9 @@ import Foundation
 import AVFoundation
 import CoreImage
 import CoreImage.CIFilterBuiltins
+import CoreGraphics
+import CoreText
+import ImageIO
 import Metal
 import CoreML
 import Vision
@@ -99,6 +102,114 @@ final class VideoEnhancer: @unchecked Sendable {
         )
     }
 
+    private func cgOrientation(from transform: CGAffineTransform) -> CGImagePropertyOrientation {
+        let angle = Int((atan2(transform.b, transform.a) * 180.0 / .pi).rounded())
+        let norm = ((angle % 360) + 360) % 360
+        let det = transform.a * transform.d - transform.b * transform.c
+        let isMirrored = det < 0
+
+        switch (norm, isMirrored) {
+        case (90, false): return .right
+        case (90, true): return .rightMirrored
+        case (180, false): return .down
+        case (180, true): return .downMirrored
+        case (270, false): return .left
+        case (270, true): return .leftMirrored
+        case (_, true): return .upMirrored
+        default: return .up
+        }
+    }
+
+    private func makeWatermarkImage(shortSide: Int) -> CIImage? {
+        let fontSize = max(18.0, (CGFloat(shortSide) * 0.032).rounded())
+        let font = CTFontCreateWithName("AvenirNext-Regular" as CFString, fontSize, nil)
+        let attrs: [NSAttributedString.Key: Any] = [
+            NSAttributedString.Key(kCTFontAttributeName as String): font,
+            NSAttributedString.Key(kCTForegroundColorAttributeName as String): CGColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 0.42),
+            NSAttributedString.Key(kCTKernAttributeName as String): 1.6
+        ]
+        let attrStr = NSAttributedString(string: "Novedia", attributes: attrs)
+        let line = CTLineCreateWithAttributedString(attrStr)
+
+        var ascent: CGFloat = 0
+        var descent: CGFloat = 0
+        var leading: CGFloat = 0
+        let textWidth = CGFloat(CTLineGetTypographicBounds(line, &ascent, &descent, &leading))
+        let textHeight = ascent + descent
+
+        let padX: CGFloat = 12
+        let padY: CGFloat = 10
+        let width = max(2, Int((textWidth + padX * 2).rounded(.up)))
+        let height = max(2, Int((textHeight + padY * 2).rounded(.up)))
+
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        let bitmapInfo = CGImageAlphaInfo.premultipliedLast.rawValue
+        guard let ctx = CGContext(
+            data: nil,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: colorSpace,
+            bitmapInfo: bitmapInfo
+        ) else {
+            return nil
+        }
+
+        ctx.clear(CGRect(x: 0, y: 0, width: width, height: height))
+        ctx.setShouldAntialias(true)
+        ctx.setAllowsAntialiasing(true)
+        ctx.setShouldSmoothFonts(true)
+        ctx.setShadow(
+            offset: CGSize(width: 0, height: -1),
+            blur: 3.0,
+            color: CGColor(red: 0.0, green: 0.0, blue: 0.0, alpha: 0.45)
+        )
+
+        ctx.textMatrix = .identity
+        ctx.textPosition = CGPoint(x: padX, y: padY + descent)
+        CTLineDraw(line, ctx)
+
+        guard let cgImg = ctx.makeImage() else { return nil }
+        return CIImage(cgImage: cgImg, options: [.colorSpace: NSNull()])
+    }
+
+    private func pingPong(_ value: CGFloat, maxRange: CGFloat) -> CGFloat {
+        guard maxRange > 0 else { return 0 }
+        let cycle = maxRange * 2.0
+        let mod = value.truncatingRemainder(dividingBy: cycle)
+        return mod <= maxRange ? mod : (cycle - mod)
+    }
+
+    private func applyDiagonalWatermark(
+        to image: CIImage,
+        watermark: CIImage,
+        timeSec: Double,
+        targetWidth: Int,
+        targetHeight: Int
+    ) -> CIImage {
+        let tw = CGFloat(targetWidth)
+        let th = CGFloat(targetHeight)
+        let shortSide = min(tw, th)
+        let wmW = watermark.extent.width
+        let wmH = watermark.extent.height
+
+        let marginX = (tw * 0.06).rounded()
+        let marginY = (th * 0.12).rounded()
+        let travelX = max(0, tw - wmW - marginX * 2.0)
+        let travelY = max(0, th - wmH - marginY * 2.0)
+
+        let t = CGFloat(max(0.0, timeSec))
+        let speedX = shortSide * 0.085
+        let speedY = shortSide * 0.068
+
+        let px = (marginX + pingPong(t * speedX, maxRange: travelX)).rounded()
+        let py = (marginY + pingPong(t * speedY, maxRange: travelY)).rounded()
+
+        let moved = watermark.transformed(by: CGAffineTransform(translationX: px, y: py))
+        return moved.composited(over: image)
+    }
+
     private func runSingleTile(_ tile: CIImage) -> CIImage? {
         guard let visionModel else { return nil }
         let normalized = tile.transformed(by: CGAffineTransform(translationX: -tile.extent.origin.x, y: -tile.extent.origin.y))
@@ -181,18 +292,26 @@ final class VideoEnhancer: @unchecked Sendable {
         let audioTrack = try await asset.loadTracks(withMediaType: .audio).first
         let naturalSize = try await videoTrack.load(.naturalSize)
         let preferredTransform = try await videoTrack.load(.preferredTransform)
+        let orientation = cgOrientation(from: preferredTransform)
+
+        let transformedSize = naturalSize.applying(preferredTransform)
+        let displayWidth = max(2.0, abs(transformedSize.width))
+        let displayHeight = max(2.0, abs(transformedSize.height))
+
         let duration = try await asset.load(.duration)
         let durationSec = max(CMTimeGetSeconds(duration), 0.1)
         let nominalFPS = Double(try await videoTrack.load(.nominalFrameRate))
         let estTotalFrames = max(1, Int((durationSec * (nominalFPS > 0 ? nominalFPS : 30.0)).rounded()))
 
-        let shortSide = min(naturalSize.width, naturalSize.height)
+        let shortSide = min(displayWidth, displayHeight)
         let scaleFactor: CGFloat = shortSide > 0 ? (1080.0 / shortSide) : 1.0
-        let targetWidth = max(2, Int((naturalSize.width * scaleFactor).rounded()) / 2 * 2)
-        let targetHeight = max(2, Int((naturalSize.height * scaleFactor).rounded()) / 2 * 2)
+        let targetWidth = max(2, Int((displayWidth * scaleFactor).rounded()) / 2 * 2)
+        let targetHeight = max(2, Int((displayHeight * scaleFactor).rounded()) / 2 * 2)
 
         let maxBudgetBps = Int((95.0 * 8.0 * 1024.0 * 1024.0) / durationSec)
         let targetBitrate = min(24_000_000, max(4_000_000, maxBudgetBps))
+
+        let watermarkCI = makeWatermarkImage(shortSide: min(targetWidth, targetHeight))
 
         onLog("> Target: \(targetWidth)×\(targetHeight) • HEVC \(targetBitrate / 1_000_000) Mbps")
         if mode == .aiRepair {
@@ -204,6 +323,7 @@ final class VideoEnhancer: @unchecked Sendable {
         } else {
             onLog("> Engine: Fast GPU Metal [OK]")
         }
+        onLog("> Watermark: Diagonal \"Novedia\" [LOCKED]")
         onLog("> Audio: \(audioTrack != nil ? "AAC 192kbps Stereo [SYNC]" : "No Audio")")
         onLog("> Memulai render \(estTotalFrames) frame...")
 
@@ -235,7 +355,7 @@ final class VideoEnhancer: @unchecked Sendable {
             ]
         ]
         let writerVideoInput = AVAssetWriterInput(mediaType: .video, outputSettings: writerVideoSettings)
-        writerVideoInput.transform = preferredTransform
+        writerVideoInput.transform = .identity
         writerVideoInput.expectsMediaDataInRealTime = false
 
         let pixelBufferAttrs: [String: Any] = [
@@ -288,7 +408,7 @@ final class VideoEnhancer: @unchecked Sendable {
         writer.startSession(atSourceTime: .zero)
 
         let ciContext = self.ciContext
-        let needsScale = (Int(naturalSize.width) != targetWidth || Int(naturalSize.height) != targetHeight)
+        let needsScale = (Int(displayWidth.rounded()) != targetWidth || Int(displayHeight.rounded()) != targetHeight)
 
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             let group = DispatchGroup()
@@ -317,12 +437,22 @@ final class VideoEnhancer: @unchecked Sendable {
 
                     frameCount += 1
                     let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
+                    let ptsSec = CMTimeGetSeconds(pts)
 
                     autoreleasepool {
                         guard let imageBuffer = CMSampleBufferGetImageBuffer(sampleBuffer),
                               let pool = adaptor.pixelBufferPool else { return }
 
                         var ciImage = CIImage(cvPixelBuffer: imageBuffer, options: [.colorSpace: NSNull()])
+                        if orientation != .up {
+                            ciImage = ciImage.oriented(orientation)
+                            if ciImage.extent.origin != .zero {
+                                ciImage = ciImage.transformed(by: CGAffineTransform(
+                                    translationX: -ciImage.extent.origin.x,
+                                    y: -ciImage.extent.origin.y
+                                ))
+                            }
+                        }
 
                         if mode == .aiRepair {
                             if let aiOut = self.runSmartTiledAI(on: ciImage, targetWidth: targetWidth, targetHeight: targetHeight) {
@@ -382,16 +512,26 @@ final class VideoEnhancer: @unchecked Sendable {
                             if let out = sharpen.outputImage { ciImage = out }
                         }
 
+                        if let watermarkCI {
+                            ciImage = self.applyDiagonalWatermark(
+                                to: ciImage,
+                                watermark: watermarkCI,
+                                timeSec: ptsSec,
+                                targetWidth: targetWidth,
+                                targetHeight: targetHeight
+                            )
+                        }
+
                         var outPixelBuffer: CVPixelBuffer?
                         CVPixelBufferPoolCreatePixelBuffer(nil, pool, &outPixelBuffer)
                         if let outBuf = outPixelBuffer {
                             let bounds = CGRect(x: 0, y: 0, width: targetWidth, height: targetHeight)
-                            ciContext.render(ciImage, to: outBuf, bounds: bounds, colorSpace: nil)
+                            ciContext.render(ciImage.cropped(to: bounds), to: outBuf, bounds: bounds, colorSpace: nil)
                             adaptor.append(outBuf, withPresentationTime: pts)
                         }
                     }
 
-                    let progress = min(0.95, max(0.0, CMTimeGetSeconds(pts) / durationSec))
+                    let progress = min(0.95, max(0.0, ptsSec / durationSec))
                     onProgress(progress, frameCount, estTotalFrames)
                 }
             }

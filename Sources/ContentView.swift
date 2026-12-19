@@ -28,8 +28,8 @@ struct ContentView: View {
     @State private var totalFrames = 0
     @State private var statusTitle = "Siap memproses video"
     @State private var logs: [String] = [
-        "> Novedia Engine v4.0 • ANE + HEVC",
-        "> Mode: GPU Metal + AI Detail Restoration",
+        "> Novedia Engine v4.2 • ANE + HEVC",
+        "> Mode: GPU Metal + AI Detail + Watermark Native",
         "> Limit: 1080p • < 100 MB • Audio Sync",
         "> Menunggu video dari galeri..."
     ]
@@ -45,7 +45,7 @@ struct ContentView: View {
                         .foregroundStyle(.cyan)
                     Text("NOVEDIA")
                         .font(.title.bold())
-                    Text("NOVEDIA ENGINE V4 • MAXIMAL")
+                    Text("NOVEDIA ENGINE V4.2 • MAXIMAL")
                         .font(.caption2.monospaced())
                         .tracking(1.5)
                         .foregroundStyle(.secondary)
@@ -74,12 +74,16 @@ struct ContentView: View {
                 .disabled(isProcessing)
                 .onChange(of: selectedItem) { newItem in
                     guard let newItem else { return }
+                    let oldInput = inputURL
+                    let oldOutput = outputURL
                     outputURL = nil
                     progress = 0
                     statusTitle = "Memindai video..."
                     appendLog("> Memuat file dari Photos...")
                     Task {
                         if let movie = try? await newItem.loadTransferable(type: MovieFile.self) {
+                            if let oldInput { try? FileManager.default.removeItem(at: oldInput) }
+                            if let oldOutput { try? FileManager.default.removeItem(at: oldOutput) }
                             let meta = try? await enhancer.inspectVideo(url: movie.url)
                             await MainActor.run {
                                 inputURL = movie.url
@@ -102,7 +106,7 @@ struct ContentView: View {
                     }
                 }
 
-                // Panel Progres Besar (seperti referensi)
+                // Panel Progres Besar
                 if isProcessing {
                     VStack(spacing: 10) {
                         Text("\(Int(progress * 100))%")
@@ -206,11 +210,11 @@ struct ContentView: View {
     }
 
     private func lineColor(for line: String) -> Color {
-        if line.contains("[OK]") || line.contains("[ANE OK]") || line.contains("[SYNC]") || line.contains("READY") {
+        if line.contains("[OK]") || line.contains("[ANE OK]") || line.contains("[SYNC]") || line.contains("[LOCKED]") || line.contains("READY") {
             return .green
         } else if line.contains("ERROR") || line.contains("Gagal") {
             return .red
-        } else if line.contains("Engine:") || line.contains("Target:") {
+        } else if line.contains("Engine:") || line.contains("Target:") || line.contains("Watermark:") {
             return .cyan
         }
         return Color.white.opacity(0.85)
@@ -224,6 +228,7 @@ struct ContentView: View {
     }
 
     private func startEnhance(url: URL) {
+        let prevOut = outputURL
         isProcessing = true
         progress = 0
         currentFrame = 0
@@ -232,6 +237,10 @@ struct ContentView: View {
         statusTitle = selectedMode == .aiRepair ? "Mengoptimalkan detail (AI Repair)..." : "Memproses di GPU Metal..."
         appendLog("> --------------------------------")
         appendLog("> Memulai mode: \(selectedMode.rawValue)")
+
+        if let prevOut {
+            try? FileManager.default.removeItem(at: prevOut)
+        }
 
         let outURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("novedia_out_\(UUID().uuidString).mp4")
