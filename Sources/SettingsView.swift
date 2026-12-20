@@ -50,14 +50,14 @@ struct SettingsView: View {
                     .clipShape(RoundedRectangle(cornerRadius: 16))
 
                     // Box 1: Integrasi Zernio API (BYOK Keychain Lokal)
-                    SettingsBox(title: "ZERNIO API • DIRECT UPLOAD TIKTOK", systemImage: "paperplane.fill", accent: .pink) {
+                    SettingsBox(title: "ZERNIO API • TIKTOK DIRECT UPLOAD", systemImage: "paperplane.fill", accent: .pink) {
                         VStack(alignment: .leading, spacing: 12) {
                             HStack(spacing: 8) {
                                 Group {
                                     if showKey {
-                                        TextField("Tempel API Key Zernio (sk_...)", text: $keyInput)
+                                        TextField("Paste Zernio API Key (sk_...)", text: $keyInput)
                                     } else {
-                                        SecureField("Tempel API Key Zernio (sk_...)", text: $keyInput)
+                                        SecureField("Paste Zernio API Key (sk_...)", text: $keyInput)
                                     }
                                 }
                                 .font(.system(size: 13, design: .monospaced))
@@ -86,7 +86,7 @@ struct SettingsView: View {
                                         } else {
                                             Image(systemName: "checkmark.shield.fill")
                                         }
-                                        Text(isChecking ? "Memeriksa..." : "Simpan & Cek Akun")
+                                        Text(isChecking ? "Verifying..." : "Save & Verify")
                                     }
                                     .font(.subheadline.weight(.semibold))
                                     .frame(maxWidth: .infinity).padding(.vertical, 11)
@@ -100,7 +100,7 @@ struct SettingsView: View {
                                         zernio.clearAll()
                                         keyInput = ""
                                         statusIsError = false
-                                        statusMessage = "API Key dihapus dari Keychain perangkat ini."
+                                        statusMessage = "API key removed from this device's Keychain."
                                     } label: {
                                         Image(systemName: "trash.fill")
                                             .font(.subheadline.weight(.semibold))
@@ -123,7 +123,7 @@ struct SettingsView: View {
                             if !zernio.accounts.isEmpty {
                                 SettingsDivider()
                                 VStack(alignment: .leading, spacing: 8) {
-                                    Text("AKUN TIKTOK TUJUAN (\(zernio.accounts.count))")
+                                    Text("CONNECTED TIKTOK ACCOUNTS (\(zernio.accounts.count))")
                                         .font(.system(size: 10, weight: .bold, design: .monospaced))
                                         .foregroundStyle(.secondary)
 
@@ -144,7 +144,7 @@ struct SettingsView: View {
                                                     }
                                                 }
                                                 Spacer()
-                                                Text(acc.isActive ? "AKTIF" : "RECONNECT")
+                                                Text(acc.isActive ? "ACTIVE" : "RECONNECT")
                                                     .font(.system(size: 9, weight: .bold, design: .monospaced))
                                                     .padding(.horizontal, 6).padding(.vertical, 2)
                                                     .background((acc.isActive ? Color.green : Color.orange).opacity(0.18))
@@ -163,7 +163,7 @@ struct SettingsView: View {
                                 }
                             }
 
-                            Text("BYOK Lokal: API Key disimpan terenkripsi di Keychain iPhone ini saja, tidak tertanam di file .ipa sehingga aman bila aplikasi dipakai orang lain.")
+                            Text("Local BYOK: Your API key is encrypted in this iPhone's Keychain only and never bundled in the .ipa, keeping every user's account isolated.")
                                 .font(.caption2)
                                 .foregroundStyle(.white.opacity(0.45))
                                 .fixedSize(horizontal: false, vertical: true)
@@ -172,67 +172,67 @@ struct SettingsView: View {
                     }
 
                     // Box 2: Pengembang & Kontributor
-                    SettingsBox(title: "PENGEMBANG & KONTRIBUTOR", systemImage: "person.2.fill", accent: .cyan) {
+                    SettingsBox(title: "DEVELOPERS & CONTRIBUTORS", systemImage: "person.2.fill", accent: .cyan) {
                         ContributorRow(
                             icon: "person.crop.circle.fill", tint: .cyan, name: "novmiui", badge: "CREATOR",
-                            role: "Penggagas konsep, perancang alur kerja, pengujian perangkat, dan pengembang utama Novedia."
+                            role: "Creator, workflow architect, device tester, and lead developer of Novedia."
                         )
                         SettingsDivider()
                         ContributorRow(
                             icon: "sparkles", tint: .mint, name: "Gemini AI", badge: "COLLABORATOR",
-                            role: "Kolaborator arsitektur teknis, porting Swift/Metal, dan optimasi pipeline render, OQM & Zernio."
+                            role: "Technical architecture collaborator, Swift/Metal porting, and render, OQM & Zernio pipeline optimization."
                         )
                     }
 
                     // Box 3: Teknologi & Open Source
-                    SettingsBox(title: "TEKNOLOGI & OPEN SOURCE", systemImage: "shippingbox.fill", accent: .green) {
+                    SettingsBox(title: "TECHNOLOGIES & OPEN SOURCE", systemImage: "shippingbox.fill", accent: .green) {
                         ContributorRow(
                             icon: "waveform.badge.plus", tint: .teal, name: "Open Quality Method (OQM)", badge: "MIT",
-                            role: "Naveen Gunawardana & kontributor OQM — arsitektur Silent-Tail MP4 (tanpa ProRes MPL-2.0) yang diporting murni ke Swift."
+                            role: "Naveen Gunawardana & OQM contributors — MP4 Silent-Tail architecture (excluding MPL-2.0 ProRes) ported natively to Swift."
                         )
                         SettingsDivider()
                         ContributorRow(
                             icon: "doc.text.magnifyingglass", tint: .indigo, name: "Silent-Tail Reference (buwryme)", badge: "MIT",
-                            role: "miles (buwryme/tiktok-lossless-upload, commit 348c179f) — referensi struktur biner atom MP4 Silent-Tail."
+                            role: "miles (buwryme/tiktok-lossless-upload, commit 348c179f) — binary MP4 Silent-Tail atom reference."
                         )
                         SettingsDivider()
                         ContributorRow(
                             icon: "paperplane.circle.fill", tint: .pink, name: "Zernio API", badge: "UPLOAD",
-                            role: "Infrastruktur presigned upload & direct publishing TikTok (BYOK API Key lokal per perangkat)."
+                            role: "Presigned upload & direct TikTok publishing infrastructure (local per-device BYOK API key)."
                         )
                         SettingsDivider()
                         ContributorRow(
                             icon: "wand.and.stars", tint: .green, name: "Real-ESRGAN (Xintao Wang)", badge: "BSD-3",
-                            role: "Model super-resolution AI yang dikonversi ke CoreML FP16 untuk Apple Neural Engine."
+                            role: "AI super-resolution model converted to CoreML FP16 for the Apple Neural Engine."
                         )
                         SettingsDivider()
                         ContributorRow(
                             icon: "square.stack.3d.up.fill", tint: .blue, name: "Apple Native Frameworks", badge: "iOS SDK",
-                            role: "SwiftUI, AVFoundation, Core Image, Metal GPU, CoreML, Vision, Security Keychain, dan Core Text."
+                            role: "SwiftUI, AVFoundation, Core Image, Metal GPU, CoreML, Vision, Security Keychain, and Core Text."
                         )
                         SettingsDivider()
                         ContributorRow(
                             icon: "hammer.fill", tint: .orange, name: "XcodeGen & GitHub Actions", badge: "CI/CD",
-                            role: "Otomasi proyek Xcode dan kompilasi cloud paket aplikasi iOS (.ipa)."
+                            role: "Xcode project automation and cloud compilation of iOS app packages (.ipa)."
                         )
                     }
 
                     // Box 4: Lisensi & Kepatuhan
-                    SettingsBox(title: "LISENSI & KEPATUHAN", systemImage: "checkmark.seal.fill", accent: .yellow) {
+                    SettingsBox(title: "LICENSE & COMPLIANCE", systemImage: "checkmark.seal.fill", accent: .yellow) {
                         ContributorRow(
-                            icon: "doc.plaintext.fill", tint: .yellow, name: "MIT License & Atribusi Bersih", badge: "OPEN",
-                            role: "Modul OQM Silent-Tail mematuhi lisensi MIT secara penuh dengan file LICENSE dan atribusi resmi di repositori."
+                            icon: "doc.plaintext.fill", tint: .yellow, name: "MIT License & Clean Attribution", badge: "OPEN",
+                            role: "The OQM Silent-Tail module fully complies with the MIT License with an official LICENSE file and attribution in the repository."
                         )
                     }
 
-                    Text("Novedia • Dirancang khusus untuk performa optimal iOS")
+                    Text("Novedia • Engineered for peak native iOS performance")
                         .font(.caption2).foregroundStyle(.white.opacity(0.35))
                         .padding(.top, 4).padding(.bottom, 12)
                 }
                 .padding()
             }
             .background(Color.black.ignoresSafeArea())
-            .navigationTitle("Pengaturan")
+            .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
             .onAppear {
                 if keyInput.isEmpty && !zernio.apiKey.isEmpty {
@@ -258,10 +258,10 @@ struct SettingsView: View {
                     isChecking = false
                     if fetched.isEmpty {
                         statusIsError = true
-                        statusMessage = "API Key valid, tetapi belum ada akun TikTok terhubung di dashboard Zernio."
+                        statusMessage = "API key is valid, but no TikTok account is connected in your Zernio dashboard."
                     } else {
                         statusIsError = false
-                        statusMessage = "Terhubung! Ditemukan \(fetched.count) akun TikTok (\(zernio.selectedAccount?.handleLabel ?? ""))."
+                        statusMessage = "Connected! Found \(fetched.count) TikTok account(s) (\(zernio.selectedAccount?.handleLabel ?? ""))."
                     }
                 }
             } catch {

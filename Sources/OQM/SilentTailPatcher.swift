@@ -19,7 +19,7 @@ enum SilentTailPatcher {
         try? FileManager.default.removeItem(at: outputURL)
         let attrs = try FileManager.default.attributesOfItem(atPath: inputURL.path)
         guard let fileSize = (attrs[.size] as? NSNumber)?.uint64Value, fileSize >= 16 else {
-            throw OQMError.invalidFile("Ukuran file input tidak valid.")
+            throw OQMError.invalidFile("Invalid input file size.")
         }
 
         let inHandle = try FileHandle(forReadingFrom: inputURL)
@@ -28,21 +28,21 @@ enum SilentTailPatcher {
         let top = try MP4Binary.readTopLevel(from: inHandle, fileSize: fileSize)
         guard let lastBox = top.last, lastBox.start + lastBox.size == fileSize,
               !top.contains(where: { ["moof", "sidx", "mfra", "ssix"].contains($0.type) }) else {
-            throw OQMError.invalidFile("Layout MP4 tidak didukung atau sudah di-patch.")
+            throw OQMError.invalidFile("Unsupported MP4 layout or file already patched.")
         }
 
         let moovs = top.filter { $0.type == "moov" }
         let mdats = top.filter { $0.type == "mdat" }
         guard moovs.count == 1, !mdats.isEmpty, let moovInfo = moovs.first,
               moovInfo.header == 8, moovInfo.size <= 32 * 1024 * 1024 else {
-            throw OQMError.invalidFile("Struktur indeks moov tidak didukung.")
+            throw OQMError.invalidFile("Unsupported moov index structure.")
         }
 
         try inHandle.seek(toOffset: moovInfo.start)
         guard let moovRaw = try inHandle.read(upToCount: Int(moovInfo.size)),
               moovRaw.count == Int(moovInfo.size),
               let root = try MP4Binary.parseStrict(moovRaw).first, root.type == "moov" else {
-            throw OQMError.invalidFile("Gagal membaca atom moov.")
+            throw OQMError.invalidFile("Failed to read moov atom.")
         }
 
         let tracks = root.findAll("trak")
@@ -51,9 +51,9 @@ enum SilentTailPatcher {
         }
         let videoTracks = try tracks.filter { try handler($0) == "vide" }
         let audioTracks = try tracks.filter { try handler($0) == "soun" }
-        guard videoTracks.count == 1 else { throw OQMError.invalidFile("Harus ada tepat 1 track video.") }
+        guard videoTracks.count == 1 else { throw OQMError.invalidFile("File must contain exactly 1 video track.") }
         guard audioTracks.count == 1 else {
-            throw audioTracks.isEmpty ? OQMError.noAudioTrack : OQMError.unsupportedAudio("Lebih dari 1 track audio.")
+            throw audioTracks.isEmpty ? OQMError.noAudioTrack : OQMError.unsupportedAudio("File contains more than 1 audio track.")
         }
 
         let audio = audioTracks[0]
@@ -62,16 +62,16 @@ enum SilentTailPatcher {
         let stbl = try need(minf, "stbl")
 
         let dref = try need(minf, "dinf", "dref").payload
-        guard dref.count >= 8, try MP4Binary.readU32(dref, at: 0) == 0 else { throw OQMError.invalidFile("dref tidak valid.") }
+        guard dref.count >= 8, try MP4Binary.readU32(dref, at: 0) == 0 else { throw OQMError.invalidFile("Invalid dref box.") }
         let refs = try MP4Binary.parseStrict(Data(dref[dref.startIndex.advanced(by: 8)...]))
         guard UInt32(refs.count) == (try MP4Binary.readU32(dref, at: 4)), !refs.isEmpty,
               try refs.allSatisfy({ ref in if ref.type != "url " { return false }; return (try MP4Binary.readU32(ref.payload, at: 0)) == 1 }) else {
-            throw OQMError.invalidFile("Referensi media eksternal tidak didukung.")
+            throw OQMError.invalidFile("External media references are not supported.")
         }
 
         let allowed: Set<String> = ["stsd", "stsz", "stsc", "stts", "stco", "co64", "sbgp", "sgpd", "subs", "free", "skip", "ctts", "stss", "stps", "sdtp", "stdp"]
         guard let stblChildren = stbl.children, stblChildren.allSatisfy({ allowed.contains($0.type) }) else {
-            throw OQMError.unsupportedAudio("Tabel stbl mengandung atom tidak didukung.")
+            throw OQMError.unsupportedAudio("Audio stbl table contains unsupported atoms.")
         }
 
         let stsd = try need(stbl, "stsd")
@@ -79,29 +79,29 @@ enum SilentTailPatcher {
 
         let stsz = try need(stbl, "stsz")
         let stszData = stsz.payload
-        guard stszData.count >= 12, try MP4Binary.readU32(stszData, at: 0) == 0 else { throw OQMError.unsupportedAudio("stsz tidak valid.") }
+        guard stszData.count >= 12, try MP4Binary.readU32(stszData, at: 0) == 0 else { throw OQMError.unsupportedAudio("Invalid stsz box.") }
         let uniform = try MP4Binary.readU32(stszData, at: 4)
         let samples = Int(try MP4Binary.readU32(stszData, at: 8))
         guard samples > 0, samples <= 5_000_000, stszData.count == 12 + (uniform != 0 ? 0 : samples * 4) else {
-            throw OQMError.unsupportedAudio("Jumlah sampel stsz tidak valid.")
+            throw OQMError.unsupportedAudio("Invalid stsz sample count.")
         }
         func sizeAt(_ i: Int) throws -> UInt32 { if uniform != 0 { return uniform }; return try MP4Binary.readU32(stszData, at: 12 + 4 * i) }
 
         let stsc = try need(stbl, "stsc")
         let runs = try tableCount(stsc, stride: 12)
-        if stbl.find("stco") != nil && stbl.find("co64") != nil { throw OQMError.unsupportedAudio("Duplikasi stco/co64.") }
+        if stbl.find("stco") != nil && stbl.find("co64") != nil { throw OQMError.unsupportedAudio("Duplicate stco/co64 tables.") }
         let offsetsBox = try stbl.find("stco") ?? need(stbl, "co64")
         let oldWidth = offsetsBox.type == "co64" ? 8 : 4
         let chunks = try tableCount(offsetsBox, stride: oldWidth)
         func firstChunk(_ i: Int) throws -> UInt32 { try MP4Binary.readU32(stsc.payload, at: 8 + 12 * i) }
-        guard runs > 0, chunks > 0, try firstChunk(0) == 1 else { throw OQMError.unsupportedAudio("Chunk audio tidak valid.") }
+        guard runs > 0, chunks > 0, try firstChunk(0) == 1 else { throw OQMError.unsupportedAudio("Invalid audio chunks.") }
         for i in 0..<runs {
             let fc = try firstChunk(i)
-            if i > 0 { guard fc > (try firstChunk(i - 1)) else { throw OQMError.unsupportedAudio("Mapping stsc audio tidak valid.") } }
+            if i > 0 { guard fc > (try firstChunk(i - 1)) else { throw OQMError.unsupportedAudio("Invalid audio stsc chunk mapping.") } }
             guard fc <= UInt32(chunks),
                   try MP4Binary.readU32(stsc.payload, at: 12 + 12 * i) > 0,
                   try MP4Binary.readU32(stsc.payload, at: 16 + 12 * i) == 1 else {
-                throw OQMError.unsupportedAudio("Mapping stsc audio tidak valid.")
+                throw OQMError.unsupportedAudio("Invalid audio stsc chunk mapping.")
             }
         }
 
@@ -109,19 +109,19 @@ enum SilentTailPatcher {
         for i in 0..<chunks {
             if run + 1 < runs, (try firstChunk(run + 1)) == UInt32(i + 1) { run += 1 }
             let n = Int(try MP4Binary.readU32(stsc.payload, at: 12 + 12 * run))
-            guard sampled + n <= samples else { throw OQMError.unsupportedAudio("Total sampel melebihi stsz.") }
+            guard sampled + n <= samples else { throw OQMError.unsupportedAudio("Total sample count exceeds stsz.") }
             var bytes: UInt64 = 0
             for _ in 0..<n {
                 let sz = try sizeAt(sampled); sampled += 1
-                guard sz > 0 else { throw OQMError.unsupportedAudio("Sampel audio kosong.") }
+                guard sz > 0 else { throw OQMError.unsupportedAudio("Empty audio sample detected.") }
                 bytes += UInt64(sz)
             }
             let at = try MP4Binary.readInt(offsetsBox.payload, at: 8 + i * oldWidth, width: oldWidth)
             guard mdats.contains(where: { at >= $0.start + $0.header && at + bytes <= $0.start + $0.size }) else {
-                throw OQMError.unsupportedAudio("Chunk audio di luar mdat.")
+                throw OQMError.unsupportedAudio("Audio chunk offset outside mdat.")
             }
         }
-        guard sampled == samples else { throw OQMError.unsupportedAudio("Mapping sampel tidak lengkap.") }
+        guard sampled == samples else { throw OQMError.unsupportedAudio("Incomplete audio sample mapping.") }
 
         let stts = try need(stbl, "stts")
         let timingCount = try tableCount(stts, stride: 8)
@@ -133,7 +133,7 @@ enum SilentTailPatcher {
             guard c > 0, d > 0 else { throw OQMError.unsupportedAudio("Timing stts tidak valid.") }
             timing.append((c, d)); timed += Int(c); audioDur += UInt64(c) * UInt64(d)
         }
-        guard timed == samples else { throw OQMError.unsupportedAudio("Mismatch sampel stts/stsz.") }
+        guard timed == samples else { throw OQMError.unsupportedAudio("Audio stts/stsz sample count mismatch.") }
 
         let mdhd = try need(media, "mdhd"), mvhd = try need(root, "mvhd"), tkhd = try need(audio, "tkhd")
         let ah = try headerFields(mdhd), mh = try headerFields(mvhd), th = try headerFields(tkhd)
@@ -141,7 +141,7 @@ enum SilentTailPatcher {
         guard ah.scale > 0, mh.scale > 0, ah.duration > 0,
               durDiff <= UInt64(ceil(2048.0 * Double(ah.scale) / Double(sampleRate))),
               tkhd.payload.count > 3, (tkhd.payload[tkhd.payload.startIndex + 3] & 1) != 0, th.duration > 0 else {
-            throw OQMError.unsupportedAudio("Durasi header audio tidak konsisten.")
+            throw OQMError.unsupportedAudio("Inconsistent audio header duration.")
         }
 
         let tailFrames = max(10, Int(ceil(0.35 * Double(sampleRate) / 1024.0)))
@@ -149,7 +149,7 @@ enum SilentTailPatcher {
 
         let audioTail = UInt64(floor(Double(tailFrames) * 1024.0 * Double(ah.scale) / Double(sampleRate)))
         let movieTail = UInt64((Double(audioTail) * Double(mh.scale) / Double(ah.scale)).rounded())
-        guard movieTail > 0 else { throw OQMError.patchFailed("Durasi silent tail 0.") }
+        guard movieTail > 0 else { throw OQMError.patchFailed("Silent tail duration is zero.") }
 
         let editExtra = try extendEditList(audio: audio, audioDur: audioDur, ah: ah, mh: mh, th: th, rate: sampleRate, movieTail: movieTail)
         var tkhdP = tkhd.payload; try MP4Binary.writeInt(&tkhdP, at: th.offset, width: th.width, value: th.duration + editExtra); tkhd.payload = tkhdP
@@ -158,7 +158,7 @@ enum SilentTailPatcher {
         for i in 0..<tailFrames {
             let cur = UInt64(floor(Double(i + 1) * 1024.0 * Double(ah.scale) / Double(sampleRate)))
             let prev = UInt64(floor(Double(i) * 1024.0 * Double(ah.scale) / Double(sampleRate)))
-            guard cur > prev, (cur - prev) <= 0xFFFF_FFFF else { throw OQMError.patchFailed("Delta tail tidak valid.") }
+            guard cur > prev, (cur - prev) <= 0xFFFF_FFFF else { throw OQMError.patchFailed("Invalid silent tail timing delta.") }
             let delta = UInt32(cur - prev)
             if timing.last?.delta == delta { timing[timing.count - 1].count += 1 } else { timing.append((1, delta)) }
         }
@@ -198,7 +198,7 @@ enum SilentTailPatcher {
 
         func idOff(_ b: MP4Box) -> Int { b.payload[b.payload.startIndex] == 1 ? 20 : 12 }
         let ids = try tracks.map { try MP4Binary.readU32(try need($0, "tkhd").payload, at: idOff(try need($0, "tkhd"))) }
-        guard ids.allSatisfy({ $0 != 0 }), Set(ids).count == ids.count else { throw OQMError.invalidFile("Track ID duplikat.") }
+        guard ids.allSatisfy({ $0 != 0 }), Set(ids).count == ids.count else { throw OQMError.invalidFile("Duplicate or zero track ID.") }
         let nextID = (ids.max() ?? 1) + 1
         let cTkhd = try need(cloned, "tkhd")
         var cTkhdP = cTkhd.payload; try MP4Binary.writeInt(&cTkhdP, at: idOff(cTkhd), width: 4, value: UInt64(nextID)); cTkhd.payload = cTkhdP
@@ -218,13 +218,13 @@ enum SilentTailPatcher {
         mvhd.payload = mvhdP
 
         guard var kids = root.children, let idx = kids.firstIndex(where: { $0 === audio }) else {
-            throw OQMError.patchFailed("Gagal menyisipkan track audio kedua.")
+            throw OQMError.patchFailed("Failed to insert second audio track.")
         }
         kids.insert(cloned, at: idx + 1)
         root.children = kids
 
         guard FileManager.default.createFile(atPath: outputURL.path, contents: nil) else {
-            throw OQMError.patchFailed("Gagal membuat file output OQM.")
+            throw OQMError.patchFailed("Failed to create OQM output file.")
         }
         do {
             let outHandle = try FileHandle(forWritingTo: outputURL)
@@ -236,7 +236,7 @@ enum SilentTailPatcher {
                     try outHandle.write(contentsOf: hdr)
                     try streamCopy(from: inHandle, to: outHandle, offset: box.start + 8, length: box.size - 8)
                 } else if box.isZeroLength {
-                    guard box.size <= 0xFFFF_FFFF else { throw OQMError.patchFailed("Box zero-length > 4GB.") }
+                    guard box.size <= 0xFFFF_FFFF else { throw OQMError.patchFailed("Zero-length box exceeds 4 GB.") }
                     try outHandle.write(contentsOf: MP4Binary.packU32(UInt32(box.size)))
                     try streamCopy(from: inHandle, to: outHandle, offset: box.start + 4, length: box.size - 4)
                 } else {
@@ -259,13 +259,13 @@ enum SilentTailPatcher {
             var p = item.payload
             switch item.type {
             case "sbgp":
-                guard !p.isEmpty, p[p.startIndex] == 0 || p[p.startIndex] == 1 else { throw OQMError.unsupportedAudio("sbgp tidak didukung.") }
+                guard !p.isEmpty, p[p.startIndex] == 0 || p[p.startIndex] == 1 else { throw OQMError.unsupportedAudio("Unsupported sbgp version.") }
                 let h = p[p.startIndex] == 1 ? 12 : 8
-                guard p.count >= h + 4 else { throw OQMError.unsupportedAudio("Header sbgp terpotong.") }
+                guard p.count >= h + 4 else { throw OQMError.unsupportedAudio("Truncated sbgp header.") }
                 let groups = Int(try MP4Binary.readU32(p, at: h))
-                guard p.count == h + 4 + groups * 8 else { throw OQMError.unsupportedAudio("sbgp tidak valid.") }
+                guard p.count == h + 4 + groups * 8 else { throw OQMError.unsupportedAudio("Invalid sbgp table.") }
                 var cov = 0; for g in 0..<groups { cov += Int(try MP4Binary.readU32(p, at: h + 4 + g * 8)) }
-                guard cov <= samples else { throw OQMError.unsupportedAudio("Cakupan sbgp berlebih.") }
+                guard cov <= samples else { throw OQMError.unsupportedAudio("sbgp sample coverage out of range.") }
                 let extra = UInt32(samples - cov + tailFrames)
                 if groups > 0, (try MP4Binary.readU32(p, at: p.count - 4)) == 0 {
                     let prev = try MP4Binary.readU32(p, at: p.count - 8)
@@ -283,9 +283,9 @@ enum SilentTailPatcher {
                 var cov = 0
                 for i in 0..<n {
                     cov += Int(try MP4Binary.readU32(p, at: 8 + i * 8))
-                    guard try MP4Binary.readU32(p, at: 12 + i * 8) == 0 else { throw OQMError.unsupportedAudio("ctts audio bukan 0.") }
+                    guard try MP4Binary.readU32(p, at: 12 + i * 8) == 0 else { throw OQMError.unsupportedAudio("Unsupported non-zero audio ctts offset.") }
                 }
-                guard cov == samples else { throw OQMError.unsupportedAudio("ctts tidak lengkap.") }
+                guard cov == samples else { throw OQMError.unsupportedAudio("Incomplete audio ctts table.") }
                 var np = MP4Binary.packU32s([0, UInt32(n + 1)])
                 np.append(p[p.startIndex.advanced(by: 8)...]); np.append(MP4Binary.packU32s([UInt32(tailFrames), 0]))
                 item.payload = np
@@ -294,7 +294,7 @@ enum SilentTailPatcher {
                 var prev: UInt32 = 0
                 for i in 0..<n {
                     let v = try MP4Binary.readU32(p, at: 8 + i * 4)
-                    guard v > prev, Int(v) <= samples else { throw OQMError.unsupportedAudio("stss/stps tidak valid.") }
+                    guard v > prev, Int(v) <= samples else { throw OQMError.unsupportedAudio("Invalid audio sync table.") }
                     prev = v
                 }
                 var np = MP4Binary.packU32s([0, UInt32(n + tailFrames)])
@@ -303,7 +303,7 @@ enum SilentTailPatcher {
                 item.payload = np
             case "sdtp", "stdp":
                 let stride = item.type == "sdtp" ? 1 : 2
-                guard p.count == 4 + stride * samples else { throw OQMError.unsupportedAudio("sdtp/stdp tidak valid.") }
+                guard p.count == 4 + stride * samples else { throw OQMError.unsupportedAudio("Invalid audio dependency table.") }
                 p.append(Data(count: stride * tailFrames)); item.payload = p
             default: break
             }
@@ -314,32 +314,32 @@ enum SilentTailPatcher {
         var extra = movieTail
         guard let edts = audio.find("edts") else {
             let exp = UInt64((Double(audioDur) * Double(mh.scale) / Double(ah.scale)).rounded())
-            guard (th.duration >= exp ? th.duration - exp : exp - th.duration) <= 1 else { throw OQMError.unsupportedAudio("Durasi audio tanpa elst tidak cocok.") }
+            guard (th.duration >= exp ? th.duration - exp : exp - th.duration) <= 1 else { throw OQMError.unsupportedAudio("Inconsistent untrimmed audio duration.") }
             return extra
         }
         let elst = try need(edts, "elst")
         var p = elst.payload
-        guard !p.isEmpty, p[p.startIndex] == 0 || p[p.startIndex] == 1 else { throw OQMError.unsupportedAudio("Versi elst tidak didukung.") }
+        guard !p.isEmpty, p[p.startIndex] == 0 || p[p.startIndex] == 1 else { throw OQMError.unsupportedAudio("Unsupported elst version.") }
         let w = p[p.startIndex] == 1 ? 8 : 4, count = Int(try MP4Binary.readU32(p, at: 4)), stride = 2 * w + 4
-        guard (count == 1 || count == 2), p.count == 8 + count * stride else { throw OQMError.unsupportedAudio("Struktur elst tidak didukung.") }
+        guard (count == 1 || count == 2), p.count == 8 + count * stride else { throw OQMError.unsupportedAudio("Unsupported audio edit list structure.") }
         let at = 8 + (count - 1) * stride
         let seg = try MP4Binary.readInt(p, at: at, width: w), mTime = try MP4Binary.readInt(p, at: at + w, width: w)
-        guard try MP4Binary.readU32(p, at: at + 2 * w) == 65536 else { throw OQMError.unsupportedAudio("Rate elst bukan 1.0.") }
+        guard try MP4Binary.readU32(p, at: at + 2 * w) == 65536 else { throw OQMError.unsupportedAudio("Audio edit list rate is not 1.0.") }
         var emptySeg: UInt64 = 0
         if count == 2 {
             let s = p.startIndex.advanced(by: 8 + w)
             guard p[s..<s.advanced(by: w)].allSatisfy({ $0 == 0xFF }), try MP4Binary.readU32(p, at: 8 + 2 * w) == 65536 else {
-                throw OQMError.unsupportedAudio("Empty edit elst tidak didukung.")
+                throw OQMError.unsupportedAudio("Unsupported empty edit in elst.")
             }
             emptySeg = try MP4Binary.readInt(p, at: 8, width: w)
         }
         let expDur = seg + emptySeg
         guard (th.duration >= expDur ? th.duration - expDur : expDur - th.duration) <= 1, audioDur >= mTime else {
-            throw OQMError.unsupportedAudio("elst tidak selaras dengan tkhd.")
+            throw OQMError.unsupportedAudio("Audio elst does not match tkhd duration.")
         }
         let diff = Int64(audioDur - mTime) * Int64(mh.scale) - Int64(seg) * Int64(ah.scale)
         guard abs(diff) <= Int64(ceil(2048.0 * Double(ah.scale) / Double(rate))) * Int64(mh.scale) else {
-            throw OQMError.unsupportedAudio("Priming trim audio melebihi batas.")
+            throw OQMError.unsupportedAudio("Audio priming trim exceeds limit.")
         }
         if diff > 0 { extra += UInt64((diff + Int64(ah.scale) - 1) / Int64(ah.scale)) }
         try MP4Binary.writeInt(&p, at: at, width: w, value: seg + extra)
@@ -354,7 +354,7 @@ enum SilentTailPatcher {
         while rem > 0 {
             try autoreleasepool {
                 guard let buf = try r.read(upToCount: Int(min(UInt64(chunkBytes), rem))), !buf.isEmpty else {
-                    throw OQMError.patchFailed("EOF saat menyalin mdat.")
+                    throw OQMError.patchFailed("Unexpected EOF while streaming mdat.")
                 }
                 try w.write(contentsOf: buf)
                 rem -= UInt64(buf.count)
@@ -363,21 +363,21 @@ enum SilentTailPatcher {
     }
 
     private static func need(_ box: MP4Box, _ path: String...) throws -> MP4Box {
-        guard let b = box.find(pathArray: path) else { throw OQMError.invalidFile("Atom hilang: \(path.joined(separator: "/")).") }
+        guard let b = box.find(pathArray: path) else { throw OQMError.invalidFile("Missing MP4 atom: \(path.joined(separator: "/")).") }
         return b
     }
 
     private static func tableCount(_ box: MP4Box, stride: Int) throws -> Int {
         let b = box.payload
-        guard b.count >= 8, try MP4Binary.readU32(b, at: 0) == 0 else { throw OQMError.unsupportedAudio("Header \(box.type) tidak valid.") }
+        guard b.count >= 8, try MP4Binary.readU32(b, at: 0) == 0 else { throw OQMError.unsupportedAudio("Invalid \(box.type) header.") }
         let n = Int(try MP4Binary.readU32(b, at: 4))
-        guard n <= 5_000_000, b.count == 8 + n * stride else { throw OQMError.unsupportedAudio("Panjang \(box.type) tidak valid.") }
+        guard n <= 5_000_000, b.count == 8 + n * stride else { throw OQMError.unsupportedAudio("Invalid \(box.type) table length.") }
         return n
     }
 
     private static func headerFields(_ box: MP4Box) throws -> HeaderFields {
         let b = box.payload
-        guard !b.isEmpty, b[b.startIndex] == 0 || b[b.startIndex] == 1 else { throw OQMError.invalidFile("Versi \(box.type) tidak didukung.") }
+        guard !b.isEmpty, b[b.startIndex] == 0 || b[b.startIndex] == 1 else { throw OQMError.invalidFile("Unsupported \(box.type) version.") }
         let v1 = b[b.startIndex] == 1, w = v1 ? 8 : 4, isTkhd = box.type == "tkhd"
         let off = isTkhd ? (v1 ? 28 : 20) : (v1 ? 24 : 16)
         let dur = try MP4Binary.readInt(b, at: off, width: w); let sc: UInt64 = isTkhd ? 0 : UInt64(try MP4Binary.readU32(b, at: off - 4)); return HeaderFields(offset: off, width: w, duration: dur, scale: sc)
@@ -385,17 +385,17 @@ enum SilentTailPatcher {
 
     private static func readDesc(_ d: Data, start: Int, limit: Int? = nil) throws -> DescriptorSpan {
         let endLim = limit ?? d.count
-        guard start >= 0, start < endLim else { throw OQMError.unsupportedAudio("Descriptor esds hilang.") }
+        guard start >= 0, start < endLim else { throw OQMError.unsupportedAudio("Missing AAC esds descriptor.") }
         let tag = d[d.startIndex + start]; var pos = start + 1, len = 0
         for _ in 0..<4 {
-            guard pos < endLim else { throw OQMError.unsupportedAudio("Descriptor esds terpotong.") }
+            guard pos < endLim else { throw OQMError.unsupportedAudio("Truncated AAC esds descriptor.") }
             let v = Int(d[d.startIndex + pos]); pos += 1; len = len * 128 + (v & 0x7F)
             if (v & 0x80) == 0 {
-                guard pos + len <= endLim else { throw OQMError.unsupportedAudio("Panjang descriptor tidak valid.") }
+                guard pos + len <= endLim else { throw OQMError.unsupportedAudio("Invalid AAC descriptor length.") }
                 return DescriptorSpan(tag: tag, start: pos, end: pos + len)
             }
         }
-        throw OQMError.unsupportedAudio("Format descriptor tidak valid.")
+        throw OQMError.unsupportedAudio("Invalid AAC descriptor format.")
     }
 
     private static func packDesc(_ tag: UInt8, _ payload: Data) -> Data {
@@ -407,21 +407,21 @@ enum SilentTailPatcher {
     private static func patchAudioDescription(_ stsd: MP4Box) throws -> (Int, Data) {
         let data = stsd.payload
         guard data.count >= 44, try MP4Binary.readU32(data, at: 0) == 0, try MP4Binary.readU32(data, at: 4) == 1 else {
-            throw OQMError.unsupportedAudio("stsd audio tidak didukung.")
+            throw OQMError.unsupportedAudio("Unsupported audio stsd description.")
         }
         let sample = Data(data[data.startIndex.advanced(by: 8)...])
         guard try MP4Binary.readFourCC(sample, at: 4) == "mp4a", Int(try MP4Binary.readU32(sample, at: 0)) == sample.count,
               sample.count >= 36, sample[16] == 0, sample[17] == 0, sample[24] == 0, sample[25] == 2 else {
-            throw OQMError.unsupportedAudio("Audio harus AAC stereo tanpa enkripsi.")
+            throw OQMError.unsupportedAudio("Audio must be unencrypted stereo AAC.")
         }
         let entries = try MP4Binary.parseStrict(Data(sample[36...]))
         guard let esds = entries.first(where: { $0.type == "esds" }), !entries.contains(where: { $0.type == "sinf" || $0.type == "wave" }) else {
-            throw OQMError.unsupportedAudio("esds AAC tidak didukung.")
+            throw OQMError.unsupportedAudio("Unsupported AAC esds box.")
         }
         let e = esds.payload
-        guard e.count >= 4, try MP4Binary.readU32(e, at: 0) == 0 else { throw OQMError.unsupportedAudio("Flag esds tidak didukung.") }
+        guard e.count >= 4, try MP4Binary.readU32(e, at: 0) == 0 else { throw OQMError.unsupportedAudio("Unsupported esds flags.") }
         let dec = try readDesc(e, start: 4)
-        guard dec.tag == 3, dec.end - dec.start >= 3, e[e.startIndex + dec.start + 2] == 0 else { throw OQMError.unsupportedAudio("ES descriptor tidak didukung.") }
+        guard dec.tag == 3, dec.end - dec.start >= 3, e[e.startIndex + dec.start + 2] == 0 else { throw OQMError.unsupportedAudio("Unsupported ES descriptor.") }
 
         var rateIdx = -1, rebuilt = Data(), pos = dec.start + 3
         while pos < dec.end {
@@ -429,7 +429,7 @@ enum SilentTailPatcher {
             if item.tag != 4 {
                 rebuilt.append(e[e.startIndex.advanced(by: pos)..<e.startIndex.advanced(by: item.end)])
             } else {
-                guard item.end - item.start >= 13, e[e.startIndex + item.start] == 64 else { throw OQMError.unsupportedAudio("Audio harus AAC.") }
+                guard item.end - item.start >= 13, e[e.startIndex + item.start] == 64 else { throw OQMError.unsupportedAudio("Audio codec must be AAC.") }
                 var nested = Data(), at = item.start + 13
                 while at < item.end {
                     let sub = try readDesc(e, start: at, limit: item.end)
@@ -437,12 +437,12 @@ enum SilentTailPatcher {
                         nested.append(e[e.startIndex.advanced(by: at)..<e.startIndex.advanced(by: sub.end)])
                     } else {
                         let cfg = Data(e[e.startIndex.advanced(by: sub.start)..<e.startIndex.advanced(by: sub.end)])
-                        guard rateIdx < 0, cfg.count >= 2, (cfg[0] >> 3) == 2, (cfg[1] & 127) == 16 else { throw OQMError.unsupportedAudio("Audio harus AAC-LC stereo.") }
+                        guard rateIdx < 0, cfg.count >= 2, (cfg[0] >> 3) == 2, (cfg[1] & 127) == 16 else { throw OQMError.unsupportedAudio("Audio must be stereo AAC-LC.") }
                         rateIdx = Int(((cfg[0] & 7) << 1) | (cfg[1] >> 7))
-                        guard rateIdx < aacRates.count else { throw OQMError.unsupportedAudio("Sample rate AAC tidak dikenali.") }
+                        guard rateIdx < aacRates.count else { throw OQMError.unsupportedAudio("Unrecognized AAC sample rate.") }
                         let extraBits = cfg.dropFirst(2).map { (byte: UInt8) -> String in let b = String(byte, radix: 2); return String(repeating: "0", count: max(0, 8 - b.count)) + b }.joined()
                         guard !extraBits.contains("1") || (extraBits.hasPrefix("0101011011100101") && extraBits.dropFirst(16).allSatisfy({ $0 == "0" })) else {
-                            throw OQMError.unsupportedAudio("Konfigurasi AAC tidak didukung.")
+                            throw OQMError.unsupportedAudio("Unsupported AAC configuration.")
                         }
                         let rBinRaw = String(rateIdx, radix: 2); let rBin = String(repeating: "0", count: max(0, 4 - rBinRaw.count)) + rBinRaw
                         var bits = "00010" + rBin + "0000000000001" + rBin + "00000001000000000000000010000"
@@ -462,7 +462,7 @@ enum SilentTailPatcher {
             }
             pos = item.end
         }
-        guard rateIdx >= 0 else { throw OQMError.unsupportedAudio("AudioSpecificConfig hilang.") }
+        guard rateIdx >= 0 else { throw OQMError.unsupportedAudio("Missing AAC AudioSpecificConfig.") }
         var esBody = Data(e[e.startIndex.advanced(by: dec.start)..<e.startIndex.advanced(by: dec.start + 3)]); esBody.append(rebuilt)
         var newEsds = Data(e[e.startIndex..<e.startIndex.advanced(by: 4)]); newEsds.append(packDesc(3, esBody)); newEsds.append(e[e.startIndex.advanced(by: dec.end)...])
         esds.payload = newEsds
