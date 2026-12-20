@@ -19,7 +19,7 @@ struct ZernioTikTokAccount: Identifiable, Codable, Hashable, Sendable {
 }
 
 enum ZernioTikTokPrivacy: String, CaseIterable, Identifiable, Sendable {
-    case tiktokDraft = "Draft TikTok"
+    case tiktokDraft = "TikTok Draft"
     case publicAll = "Public"
     case privateOnly = "Private"
 
@@ -27,9 +27,9 @@ enum ZernioTikTokPrivacy: String, CaseIterable, Identifiable, Sendable {
 
     var subtitle: String {
         switch self {
-        case .tiktokDraft: return "Masuk kotak Draft aplikasi TikTok (aman untuk semua akun)"
-        case .publicAll: return "Langsung tayang ke semua orang (PUBLIC_TO_EVERYONE)"
-        case .privateOnly: return "Hanya saya (SELF_ONLY • khusus akun non-Business)"
+        case .tiktokDraft: return "Sends to your TikTok Drafts inbox (safe for all accounts)"
+        case .publicAll: return "Publish immediately to everyone (PUBLIC_TO_EVERYONE)"
+        case .privateOnly: return "Only me (SELF_ONLY • non-Business accounts only)"
         }
     }
 }

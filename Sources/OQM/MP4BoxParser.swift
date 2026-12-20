@@ -9,9 +9,9 @@ enum OQMError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .invalidFile(let msg): return "OQM: \(msg)"
-        case .noAudioTrack: return "OQM membutuhkan 1 track audio AAC-LC stereo."
+        case .noAudioTrack: return "OQM requires 1 stereo AAC-LC audio track."
         case .unsupportedAudio(let msg): return "OQM Audio: \(msg)"
-        case .patchFailed(let msg): return "OQM Patch gagal: \(msg)"
+        case .patchFailed(let msg): return "OQM Patch failed: \(msg)"
         }
     }
 }
@@ -89,13 +89,13 @@ enum MP4Binary {
     }
 
     static func readFourCC(_ data: Data, at offset: Int) throws -> String {
-        guard offset >= 0, offset + 4 <= data.count else { throw OQMError.invalidFile("Header FourCC terpotong.") }
+        guard offset >= 0, offset + 4 <= data.count else { throw OQMError.invalidFile("Truncated FourCC header.") }
         let b = data.startIndex + offset
         return String(bytes: [data[b], data[b + 1], data[b + 2], data[b + 3]], encoding: .isoLatin1) ?? "????"
     }
 
     static func readU32(_ data: Data, at offset: Int) throws -> UInt32 {
-        guard offset >= 0, offset + 4 <= data.count else { throw OQMError.invalidFile("Header 32-bit terpotong.") }
+        guard offset >= 0, offset + 4 <= data.count else { throw OQMError.invalidFile("Truncated 32-bit header.") }
         let b = data.startIndex + offset
         return (UInt32(data[b]) << 24) | (UInt32(data[b + 1]) << 16) | (UInt32(data[b + 2]) << 8) | UInt32(data[b + 3])
     }
@@ -128,10 +128,10 @@ enum MP4Binary {
     }
 
     static func writeInt(_ data: inout Data, at offset: Int, width: Int, value: UInt64) throws {
-        guard offset >= 0, offset + width <= data.count else { throw OQMError.patchFailed("Offset tulis di luar batas.") }
+        guard offset >= 0, offset + width <= data.count else { throw OQMError.patchFailed("Write offset out of bounds.") }
         let start = data.startIndex + offset
         if width == 4 {
-            guard value < 0xFFFF_FFFF else { throw OQMError.patchFailed("Overflow header 32-bit.") }
+            guard value < 0xFFFF_FFFF else { throw OQMError.patchFailed("32-bit header value overflow.") }
             data.replaceSubrange(start..<(start + 4), with: packU32(UInt32(value)))
         } else {
             data.replaceSubrange(start..<(start + 8), with: packU64(value))
@@ -150,30 +150,30 @@ enum MP4Binary {
             var size = UInt64(rawSize)
             var isZero = false
             if rawSize == 1 {
-                guard head.count >= 16 else { throw OQMError.invalidFile("Header 64-bit terpotong.") }
+                guard head.count >= 16 else { throw OQMError.invalidFile("Truncated 64-bit header.") }
                 size = try readU64(head, at: 8)
                 header = 16
             } else if rawSize == 0 {
                 size = fileSize - pos
                 isZero = true
             }
-            guard size >= header, pos + size <= fileSize else { throw OQMError.invalidFile("Ukuran box \(type) tidak valid.") }
+            guard size >= header, pos + size <= fileSize else { throw OQMError.invalidFile("Invalid box size for \(type).") }
             boxes.append(TopLevelMP4Box(type: type, start: pos, size: size, header: header, isZeroLength: isZero))
             pos += size
-            if boxes.count >= 10_000 { throw OQMError.invalidFile("Jumlah box melebihi batas.") }
+            if boxes.count >= 10_000 { throw OQMError.invalidFile("Top-level box count exceeded limit.") }
         }
         return boxes
     }
 
     static func parseStrict(_ data: Data, depth: Int = 0) throws -> [MP4Box] {
-        guard depth < 16 else { throw OQMError.invalidFile("Struktur box terlalu dalam.") }
+        guard depth < 16 else { throw OQMError.invalidFile("Box nesting depth exceeded.") }
         var result: [MP4Box] = []
         var pos = 0
         while pos < data.count {
-            guard pos + 8 <= data.count else { throw OQMError.invalidFile("Child box terpotong.") }
+            guard pos + 8 <= data.count else { throw OQMError.invalidFile("Truncated child box.") }
             let size = Int(try readU32(data, at: pos))
             let type = try readFourCC(data, at: pos + 4)
-            guard size >= 8, pos + size <= data.count else { throw OQMError.invalidFile("Ukuran child box \(type) tidak valid.") }
+            guard size >= 8, pos + size <= data.count else { throw OQMError.invalidFile("Invalid child box size for \(type).") }
             let payload = Data(data[(data.startIndex + pos + 8)..<(data.startIndex + pos + size)])
             if containers.contains(type) {
                 result.append(MP4Box(type: type, children: try parseStrict(payload, depth: depth + 1)))

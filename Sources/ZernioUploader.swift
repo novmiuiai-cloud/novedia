@@ -8,9 +8,9 @@ enum ZernioError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .missingAPIKey: return "API Key Zernio belum diisi di tab Pengaturan."
-        case .missingAccount: return "Belum ada akun TikTok terhubung di Zernio."
-        case .invalidResponse: return "Respon server Zernio tidak dikenali."
+        case .missingAPIKey: return "Zernio API key is not configured in Settings."
+        case .missingAccount: return "No TikTok account connected in Zernio."
+        case .invalidResponse: return "Unrecognized response from Zernio server."
         case .apiError(let code, let msg): return "Zernio HTTP \(code): \(msg)"
         }
     }
@@ -104,7 +104,7 @@ enum ZernioUploader {
         guard !key.isEmpty else { throw ZernioError.missingAPIKey }
 
         // 1. Minta Presigned URL
-        onLog("> Zernio: Meminta presigned upload URL...")
+        onLog("> Zernio: Requesting presigned upload URL...")
         onProgress(0.05)
 
         var presignReq = URLRequest(url: URL(string: "\(baseURL)/media/presign")!)
@@ -131,7 +131,7 @@ enum ZernioUploader {
         // 2. Streaming PUT langsung dari file tmp (hemat RAM)
         let attrs = try? FileManager.default.attributesOfItem(atPath: fileURL.path)
         let mb = ((attrs?[.size] as? NSNumber)?.doubleValue ?? 0) / (1024.0 * 1024.0)
-        onLog(String(format: "> Zernio: Mengunggah %.1f MB (direct stream)...", mb))
+        onLog(String(format: "> Zernio: Uploading %.1f MB (direct stream)...", mb))
 
         var putReq = URLRequest(url: uploadURL)
         putReq.httpMethod = "PUT"
@@ -149,11 +149,11 @@ enum ZernioUploader {
         }
         let (uData, uResp) = try await session.upload(for: putReq, fromFile: fileURL, delegate: delegate)
         try validateHTTP(uResp, data: uData)
-        onLog("> Zernio: Upload file selesai [OK]")
+        onLog("> Zernio: File upload complete [OK]")
 
         // 3. Publish / Kirim Draft ke TikTok via POST /v1/posts
         onProgress(0.90)
-        onLog("> Zernio: Mengirim ke TikTok (\(account.handleLabel) • \(privacy.rawValue))...")
+        onLog("> Zernio: Publishing to TikTok (\(account.handleLabel) • \(privacy.rawValue))...")
 
         var tiktokSettings: [String: Any] = [
             "privacy_level": privacy == .privateOnly ? "SELF_ONLY" : "PUBLIC_TO_EVERYONE",
@@ -206,7 +206,7 @@ enum ZernioUploader {
         guard let http = rResp as? HTTPURLResponse else { throw ZernioError.invalidResponse }
 
         if http.statusCode == 207 {
-            let errMsg = extractPlatformError(from: rData) ?? "TikTok menolak sebagian/seluruh publish (HTTP 207)."
+            let errMsg = extractPlatformError(from: rData) ?? "TikTok rejected part or all of the publish request (HTTP 207)."
             throw ZernioError.apiError(207, errMsg)
         }
         try validateHTTP(rResp, data: rData)
@@ -229,7 +229,7 @@ enum ZernioUploader {
     private static func validateHTTP(_ response: URLResponse, data: Data) throws {
         guard let http = response as? HTTPURLResponse else { throw ZernioError.invalidResponse }
         guard (200...299).contains(http.statusCode) else {
-            let msg = extractErrorMessage(from: data) ?? "Permintaan ditolak server."
+            let msg = extractErrorMessage(from: data) ?? "Request rejected by server."
             throw ZernioError.apiError(http.statusCode, msg)
         }
     }

@@ -11,7 +11,7 @@ import Vision
 import UIKit
 
 enum EnhancementMode: String, CaseIterable, Identifiable {
-    case fastGPU = "Cepat (GPU)"
+    case fastGPU = "Fast (GPU)"
     case aiRepair = "AI Repair"
     var id: String { rawValue }
 }
@@ -34,11 +34,11 @@ enum EnhancerError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .noVideoTrack: return "Track video tidak ditemukan."
-        case .cannotCreateWriter: return "Gagal menyiapkan writer video."
-        case .cannotCreateReader: return "Gagal membaca file video."
-        case .cancelled: return "Proses dibatalkan."
-        case .exportFailed(let msg): return "Gagal render: \(msg)"
+        case .noVideoTrack: return "No video track found."
+        case .cannotCreateWriter: return "Failed to initialize video writer."
+        case .cannotCreateReader: return "Failed to read video file."
+        case .cancelled: return "Process cancelled."
+        case .exportFailed(let msg): return "Render failed: \(msg)"
         }
     }
 }
@@ -147,7 +147,7 @@ final class VideoEnhancer: @unchecked Sendable {
                     }
                 }
             }
-            onLog("> Aplikasi pindah/minimize: render dijeda sementara...")
+            onLog("> App backgrounded: render paused...")
         }
         let o2 = nc.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
             guard let self else { return }
@@ -158,7 +158,7 @@ final class VideoEnhancer: @unchecked Sendable {
             guard let self else { return }
             let wasPaused = self.resumeFromBackground()
             MainActor.assumeIsolated { self.endBackgroundTaskIfNeeded() }
-            if wasPaused { onLog("> Kembali aktif: melanjutkan render...") }
+            if wasPaused { onLog("> App resumed: continuing render...") }
         }
         lifecycleObservers = [o1, o2, o3]
     }
@@ -415,7 +415,7 @@ final class VideoEnhancer: @unchecked Sendable {
             onLog("> Engine: Fast GPU Metal [OK]")
         }
         onLog("> Audio: \(audioTrack != nil ? "AAC 192kbps Stereo [SYNC]" : "No Audio")")
-        onLog("> Memulai render \(estTotalFrames) frame...")
+        onLog("> Starting render (\(estTotalFrames) frames)...")
 
         guard let reader = try? AVAssetReader(asset: asset) else {
             throw EnhancerError.cannotCreateReader
@@ -688,16 +688,16 @@ final class VideoEnhancer: @unchecked Sendable {
 
         await writer.finishWriting()
         if writer.status == .failed {
-            let rawErr = writer.error?.localizedDescription ?? "Writer gagal."
+            let rawErr = writer.error?.localizedDescription ?? "Video writer failed."
             if rawErr.localizedCaseInsensitiveContains("interrupted") {
-                throw EnhancerError.exportFailed("Sesi render terputus iOS karena terlalu lama di background. Biarkan Novedia terbuka saat memproses.")
+                throw EnhancerError.exportFailed("Render interrupted by iOS after staying in the background too long. Keep Novedia open while processing.")
             }
             throw EnhancerError.exportFailed(rawErr)
         }
 
         let outAttrs = try? FileManager.default.attributesOfItem(atPath: outputURL.path)
         let outMB = ((outAttrs?[.size] as? NSNumber)?.doubleValue ?? 0) / (1024.0 * 1024.0)
-        onLog(String(format: "> Output: %.1f MB • HEVC Selesai [OK]", outMB))
+        onLog(String(format: "> Output: %.1f MB • HEVC Complete [OK]", outMB))
         onProgress(1.0, estTotalFrames, estTotalFrames)
     }
 }
