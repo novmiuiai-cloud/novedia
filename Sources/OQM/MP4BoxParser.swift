@@ -107,7 +107,8 @@ enum MP4Binary {
     }
 
     static func readInt(_ data: Data, at offset: Int, width: Int) throws -> UInt64 {
-        width == 8 ? try readU64(data, at: offset) : UInt64(try readU32(data, at: offset))
+        if width == 8 { return try readU64(data, at: offset) }
+        return UInt64(try readU32(data, at: offset))
     }
 
     static func packU32(_ value: UInt32) -> Data {

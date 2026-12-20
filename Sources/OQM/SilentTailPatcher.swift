@@ -85,7 +85,7 @@ enum SilentTailPatcher {
         guard samples > 0, samples <= 5_000_000, stszData.count == 12 + (uniform != 0 ? 0 : samples * 4) else {
             throw OQMError.unsupportedAudio("Jumlah sampel stsz tidak valid.")
         }
-        func sizeAt(_ i: Int) throws -> UInt32 { uniform != 0 ? uniform : try MP4Binary.readU32(stszData, at: 12 + 4 * i) }
+        func sizeAt(_ i: Int) throws -> UInt32 { if uniform != 0 { return uniform }; return try MP4Binary.readU32(stszData, at: 12 + 4 * i) }
 
         let stsc = try need(stbl, "stsc")
         let runs = try tableCount(stsc, stride: 12)
@@ -177,7 +177,7 @@ enum SilentTailPatcher {
         let newWidth = (oldWidth == 8 || secondOff > 0xFFFF_FFFF) ? 8 : 4
         var newOff = MP4Binary.packU32s([0, UInt32(chunks + 2)])
         for i in 0..<(chunks + 2) {
-            let val = i < chunks ? try MP4Binary.readInt(offsetsBox.payload, at: 8 + i * oldWidth, width: oldWidth) : (i == chunks ? firstOff : secondOff)
+            let val: UInt64; if i < chunks { val = try MP4Binary.readInt(offsetsBox.payload, at: 8 + i * oldWidth, width: oldWidth) } else { val = (i == chunks ? firstOff : secondOff) }
             newOff.append(newWidth == 8 ? MP4Binary.packU64(val) : MP4Binary.packU32(UInt32(val)))
         }
         offsetsBox.type = newWidth == 8 ? "co64" : "stco"
@@ -379,7 +379,7 @@ enum SilentTailPatcher {
         guard !b.isEmpty, b[b.startIndex] == 0 || b[b.startIndex] == 1 else { throw OQMError.invalidFile("Versi \(box.type) tidak didukung.") }
         let v1 = b[b.startIndex] == 1, w = v1 ? 8 : 4, isTkhd = box.type == "tkhd"
         let off = isTkhd ? (v1 ? 28 : 20) : (v1 ? 24 : 16)
-        return HeaderFields(offset: off, width: w, duration: try MP4Binary.readInt(b, at: off, width: w), scale: isTkhd ? 0 : UInt64(try MP4Binary.readU32(b, at: off - 4)))
+        let dur = try MP4Binary.readInt(b, at: off, width: w); let sc: UInt64 = isTkhd ? 0 : UInt64(try MP4Binary.readU32(b, at: off - 4)); return HeaderFields(offset: off, width: w, duration: dur, scale: sc)
     }
 
     private static func readDesc(_ d: Data, start: Int, limit: Int? = nil) throws -> DescriptorSpan {
@@ -439,11 +439,11 @@ enum SilentTailPatcher {
                         guard rateIdx < 0, cfg.count >= 2, (cfg[0] >> 3) == 2, (cfg[1] & 127) == 16 else { throw OQMError.unsupportedAudio("Audio harus AAC-LC stereo.") }
                         rateIdx = Int(((cfg[0] & 7) << 1) | (cfg[1] >> 7))
                         guard rateIdx < aacRates.count else { throw OQMError.unsupportedAudio("Sample rate AAC tidak dikenali.") }
-                        let extraBits = cfg.dropFirst(2).map { let b = String($0, radix: 2); return String(repeating: "0", count: 8 - b.count) + b }.joined()
+                        let extraBits = cfg.dropFirst(2).map { (byte: UInt8) -> String in let b = String(byte, radix: 2); return String(repeating: "0", count: max(0, 8 - b.count)) + b }.joined()
                         guard !extraBits.contains("1") || (extraBits.hasPrefix("0101011011100101") && extraBits.dropFirst(16).allSatisfy({ $0 == "0" })) else {
                             throw OQMError.unsupportedAudio("Konfigurasi AAC tidak didukung.")
                         }
-                        let rBin = { let b = String(rateIdx, radix: 2); return String(repeating: "0", count: 4 - b.count) + b }()
+                        let rBinRaw = String(rateIdx, radix: 2); let rBin = String(repeating: "0", count: max(0, 4 - rBinRaw.count)) + rBinRaw
                         var bits = "00010" + rBin + "0000000000001" + rBin + "00000001000000000000000010000"
                         if bits.count % 8 != 0 { bits += String(repeating: "0", count: 8 - bits.count % 8) }
                         bits += "00000000"
