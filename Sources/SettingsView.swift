@@ -30,7 +30,7 @@ struct SettingsView: View {
                             HStack(spacing: 8) {
                                 Text("NOVEDIA")
                                     .font(.headline.bold())
-                                Text("ENGINE V4.2")
+                                Text("ENGINE V4.3 • OQM")
                                     .font(.system(size: 10, weight: .bold, design: .monospaced))
                                     .padding(.horizontal, 7)
                                     .padding(.vertical, 3)
@@ -38,7 +38,7 @@ struct SettingsView: View {
                                     .foregroundStyle(.cyan)
                                     .clipShape(Capsule())
                             }
-                            Text("Native iOS Video Enhancer • Metal & ANE")
+                            Text("Native iOS Video Enhancer • Metal, ANE & OQM")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                             Text("Build \(appVersion) • iOS 16+")
@@ -57,11 +57,7 @@ struct SettingsView: View {
                     .clipShape(RoundedRectangle(cornerRadius: 16))
 
                     // Box 1: Pengembang & Kontributor
-                    SettingsBox(
-                        title: "PENGEMBANG & KONTRIBUTOR",
-                        systemImage: "person.2.fill",
-                        accent: .cyan
-                    ) {
+                    SettingsBox(title: "PENGEMBANG & KONTRIBUTOR", systemImage: "person.2.fill", accent: .cyan) {
                         ContributorRow(
                             icon: "person.crop.circle.fill",
                             tint: .cyan,
@@ -75,22 +71,34 @@ struct SettingsView: View {
                             tint: .mint,
                             name: "Gemini AI",
                             badge: "COLLABORATOR",
-                            role: "Kolaborator arsitektur teknis, penulisan kode Swift/Metal, dan optimasi pipeline render."
+                            role: "Kolaborator arsitektur teknis, porting Swift/Metal, dan optimasi pipeline render & OQM."
                         )
                     }
 
                     // Box 2: Teknologi & Open Source
-                    SettingsBox(
-                        title: "TEKNOLOGI & OPEN SOURCE",
-                        systemImage: "shippingbox.fill",
-                        accent: .green
-                    ) {
+                    SettingsBox(title: "TEKNOLOGI & OPEN SOURCE", systemImage: "shippingbox.fill", accent: .green) {
+                        ContributorRow(
+                            icon: "waveform.badge.plus",
+                            tint: .teal,
+                            name: "Open Quality Method (OQM)",
+                            badge: "MIT",
+                            role: "Naveen Gunawardana & kontributor OQM — arsitektur Silent-Tail MP4 (tanpa ProRes MPL-2.0) yang diporting murni ke Swift."
+                        )
+                        SettingsDivider()
+                        ContributorRow(
+                            icon: "doc.text.magnifyingglass",
+                            tint: .indigo,
+                            name: "Silent-Tail Reference (buwryme)",
+                            badge: "MIT",
+                            role: "miles (buwryme/tiktok-lossless-upload, commit 348c179f) — referensi struktur biner atom MP4 Silent-Tail."
+                        )
+                        SettingsDivider()
                         ContributorRow(
                             icon: "wand.and.stars",
                             tint: .green,
                             name: "Real-ESRGAN (Xintao Wang)",
-                            badge: "AI MODEL",
-                            role: "Model super-resolution AI (BSD-3-Clause) yang dikonversi ke CoreML FP16 untuk Apple Neural Engine."
+                            badge: "BSD-3",
+                            role: "Model super-resolution AI yang dikonversi ke CoreML FP16 untuk Apple Neural Engine."
                         )
                         SettingsDivider()
                         ContributorRow(
@@ -118,18 +126,25 @@ struct SettingsView: View {
                         )
                     }
 
-                    // MARK: - Extensible Settings Slot (Siap diisi fitur pengaturan berikutnya)
-                    SettingsBox(
-                        title: "PENGATURAN LANJUTAN",
-                        systemImage: "slider.horizontal.3",
-                        accent: .secondary
-                    ) {
+                    // Box 3: Lisensi & Kepatuhan
+                    SettingsBox(title: "LISENSI & KEPATUHAN", systemImage: "checkmark.seal.fill", accent: .yellow) {
                         ContributorRow(
-                            icon: "wrench.and.screwdriver.fill",
+                            icon: "doc.plaintext.fill",
+                            tint: .yellow,
+                            name: "MIT License & Atribusi Bersih",
+                            badge: "OPEN",
+                            role: "Modul OQM Silent-Tail mematuhi lisensi MIT secara penuh dengan file LICENSE dan atribusi resmi di repositori."
+                        )
+                    }
+
+                    // Box 4: Slot Modular Tahap 3 (Zernio API Key lokal)
+                    SettingsBox(title: "PENGATURAN LANJUTAN", systemImage: "slider.horizontal.3", accent: .secondary) {
+                        ContributorRow(
+                            icon: "key.fill",
                             tint: .gray,
-                            name: "Konfigurasi Pipeline & Integrasi",
-                            badge: "MODULAR",
-                            role: "Ruang khusus untuk opsi pengaturan tambahan, metode ekspor, dan integrasi layanan pada pembaruan berikutnya."
+                            name: "Integrasi Zernio API (BYOK)",
+                            badge: "TAHAP 3",
+                            role: "Ruang khusus untuk API Key Zernio lokal per perangkat (Keychain iOS) dan pemilihan akun TikTok."
                         )
                     }
 
@@ -157,30 +172,19 @@ private struct SettingsBox<Content: View>: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
-                Image(systemName: systemImage)
-                    .font(.caption.bold())
-                    .foregroundStyle(accent)
-                Text(title)
-                    .font(.system(size: 11, weight: .bold, design: .monospaced))
-                    .tracking(1.2)
-                    .foregroundStyle(.secondary)
+                Image(systemName: systemImage).font(.caption.bold()).foregroundStyle(accent)
+                Text(title).font(.system(size: 11, weight: .bold, design: .monospaced)).tracking(1.2).foregroundStyle(.secondary)
             }
             .padding(.horizontal, 16)
             .padding(.top, 14)
             .padding(.bottom, 10)
 
             SettingsDivider()
-
-            VStack(spacing: 0) {
-                content()
-            }
+            VStack(spacing: 0) { content() }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Color(red: 0.06, green: 0.07, blue: 0.10))
-        .overlay(
-            RoundedRectangle(cornerRadius: 16)
-                .stroke(Color.white.opacity(0.09), lineWidth: 1)
-        )
+        .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.white.opacity(0.09), lineWidth: 1))
         .clipShape(RoundedRectangle(cornerRadius: 16))
     }
 }
@@ -195,34 +199,21 @@ private struct ContributorRow: View {
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
             ZStack {
-                RoundedRectangle(cornerRadius: 10)
-                    .fill(tint.opacity(0.15))
-                    .frame(width: 36, height: 36)
-                Image(systemName: icon)
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(tint)
+                RoundedRectangle(cornerRadius: 10).fill(tint.opacity(0.15)).frame(width: 36, height: 36)
+                Image(systemName: icon).font(.system(size: 16, weight: .semibold)).foregroundStyle(tint)
             }
             .padding(.top, 2)
 
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 6) {
-                    Text(name)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.white)
+                    Text(name).font(.subheadline.weight(.semibold)).foregroundStyle(.white)
                     Text(badge)
                         .font(.system(size: 9, weight: .bold, design: .monospaced))
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(tint.opacity(0.18))
-                        .foregroundStyle(tint)
-                        .clipShape(Capsule())
+                        .padding(.horizontal, 6).padding(.vertical, 2)
+                        .background(tint.opacity(0.18)).foregroundStyle(tint).clipShape(Capsule())
                 }
-                Text(role)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                Text(role).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
-
             Spacer(minLength: 0)
         }
         .padding(.horizontal, 16)
@@ -232,8 +223,6 @@ private struct ContributorRow: View {
 
 private struct SettingsDivider: View {
     var body: some View {
-        Rectangle()
-            .fill(Color.white.opacity(0.07))
-            .frame(height: 1)
+        Rectangle().fill(Color.white.opacity(0.07)).frame(height: 1)
     }
 }

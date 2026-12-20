@@ -2,6 +2,7 @@ import SwiftUI
 import PhotosUI
 import Photos
 import UniformTypeIdentifiers
+import UIKit
 
 struct MovieFile: Transferable {
     let url: URL
@@ -9,11 +10,34 @@ struct MovieFile: Transferable {
         FileRepresentation(contentType: .movie) { movie in
             SentTransferredFile(movie.url)
         } importing: { received in
+            let ext = received.file.pathExtension.isEmpty ? "mp4" : received.file.pathExtension
             let tempURL = FileManager.default.temporaryDirectory
-                .appendingPathComponent("novedia_in_\(UUID().uuidString).mp4")
+                .appendingPathComponent("novedia_in_\(UUID().uuidString).\(ext)")
             try FileManager.default.copyItem(at: received.file, to: tempURL)
             return Self(url: tempURL)
         }
+    }
+}
+
+struct DocumentExportPicker: UIViewControllerRepresentable {
+    let url: URL
+    let onComplete: (Bool) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(onComplete: onComplete) }
+
+    func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
+        let picker = UIDocumentPickerViewController(forExporting: [url], asCopy: true)
+        picker.delegate = context.coordinator
+        return picker
+    }
+
+    func updateUIViewController(_ uiViewController: UIDocumentPickerViewController, context: Context) {}
+
+    final class Coordinator: NSObject, UIDocumentPickerDelegate {
+        let onComplete: (Bool) -> Void
+        init(onComplete: @escaping (Bool) -> Void) { self.onComplete = onComplete }
+        func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) { onComplete(true) }
+        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) { onComplete(false) }
     }
 }
 
@@ -21,14 +45,9 @@ struct ContentView: View {
     var body: some View {
         TabView {
             EnhanceHomeView()
-                .tabItem {
-                    Label("Enhance", systemImage: "sparkles.tv.fill")
-                }
-
+                .tabItem { Label("Enhance", systemImage: "sparkles.tv.fill") }
             SettingsView()
-                .tabItem {
-                    Label("Pengaturan", systemImage: "gearshape.fill")
-                }
+                .tabItem { Label("Pengaturan", systemImage: "gearshape.fill") }
         }
         .tint(.cyan)
     }
@@ -36,160 +55,159 @@ struct ContentView: View {
 
 private struct EnhanceHomeView: View {
     @State private var selectedItem: PhotosPickerItem?
+    @State private var showFileImporter = false
+    @State private var showFileExporter = false
     @State private var inputURL: URL?
     @State private var outputURL: URL?
+    @State private var outputIsOQM = false
     @State private var selectedMode: EnhancementMode = .aiRepair
+    @State private var enableOQM = true
     @State private var isProcessing = false
     @State private var progress: Double = 0
     @State private var currentFrame = 0
     @State private var totalFrames = 0
     @State private var statusTitle = "Siap memproses video"
     @State private var logs: [String] = [
-        "> Novedia Engine v4.2 • ANE + HEVC",
-        "> Mode: GPU Metal + AI Detail Restoration",
+        "> Novedia Engine v4.3 • ANE + HEVC + OQM",
+        "> Mode: GPU Metal + AI Detail + Silent-Tail",
         "> Limit: 1080p • < 100 MB • Audio Sync",
-        "> Menunggu video dari galeri..."
+        "> Menunggu video dari Galeri atau Files..."
     ]
     @State private var enhancer = VideoEnhancer()
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 14) {
-                // Header
-                VStack(spacing: 6) {
-                    Image(systemName: "sparkles.tv.fill")
-                        .font(.system(size: 40))
-                        .foregroundStyle(.cyan)
-                    Text("NOVEDIA")
-                        .font(.title.bold())
-                    Text("NOVEDIA ENGINE V4.2 • MAXIMAL")
-                        .font(.caption2.monospaced())
-                        .tracking(1.5)
-                        .foregroundStyle(.secondary)
+            VStack(spacing: 12) {
+                VStack(spacing: 4) {
+                    Image(systemName: "sparkles.tv.fill").font(.system(size: 36)).foregroundStyle(.cyan)
+                    Text("NOVEDIA").font(.title2.bold())
+                    Text("NOVEDIA ENGINE V4.3 • OQM")
+                        .font(.caption2.monospaced()).tracking(1.5).foregroundStyle(.secondary)
                 }
-                .padding(.top, 4)
+                .padding(.top, 2)
 
-                // Picker Mode
                 Picker("Mode", selection: $selectedMode) {
-                    ForEach(EnhancementMode.allCases) { mode in
-                        Text(mode.rawValue).tag(mode)
-                    }
+                    ForEach(EnhancementMode.allCases) { mode in Text(mode.rawValue).tag(mode) }
                 }
                 .pickerStyle(.segmented)
                 .disabled(isProcessing)
 
-                // Tombol Pilih Video
-                PhotosPicker(selection: $selectedItem, matching: .videos) {
-                    Label(inputURL == nil ? "Pilih Video dari Galeri" : "Ganti Video", systemImage: "photo.on.rectangle.angled")
-                        .font(.headline)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 14)
-                        .background(Color.cyan.opacity(0.16))
-                        .foregroundStyle(.cyan)
-                        .clipShape(RoundedRectangle(cornerRadius: 14))
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 6) {
+                            Text("OQM Silent-Tail").font(.subheadline.weight(.semibold))
+                            Text("MIT")
+                                .font(.system(size: 9, weight: .bold, design: .monospaced))
+                                .padding(.horizontal, 6).padding(.vertical, 2)
+                                .background(Color.teal.opacity(0.22)).foregroundStyle(.teal).clipShape(Capsule())
+                        }
+                        Text("Patch biner anti-kompresi • simpan lewat Files")
+                            .font(.caption2).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Toggle("", isOn: $enableOQM).labelsHidden().tint(.teal)
                 }
+                .padding(.horizontal, 14).padding(.vertical, 10)
+                .background(Color.white.opacity(0.05))
+                .clipShape(RoundedRectangle(cornerRadius: 12))
                 .disabled(isProcessing)
+
+                HStack(spacing: 10) {
+                    PhotosPicker(selection: $selectedItem, matching: .videos) {
+                        Label(inputURL == nil ? "Galeri" : "Ganti Galeri", systemImage: "photo.on.rectangle.angled")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(maxWidth: .infinity).padding(.vertical, 13)
+                            .background(Color.cyan.opacity(0.16)).foregroundStyle(.cyan)
+                            .clipShape(RoundedRectangle(cornerRadius: 14))
+                    }
+                    .disabled(isProcessing)
+
+                    Button { showFileImporter = true } label: {
+                        Label("Files", systemImage: "folder.fill")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(maxWidth: .infinity).padding(.vertical, 13)
+                            .background(Color.indigo.opacity(0.22)).foregroundStyle(.indigo)
+                            .clipShape(RoundedRectangle(cornerRadius: 14))
+                    }
+                    .disabled(isProcessing)
+                }
                 .onChange(of: selectedItem) { newItem in
                     guard let newItem else { return }
-                    let oldInput = inputURL
-                    let oldOutput = outputURL
-                    outputURL = nil
-                    progress = 0
-                    statusTitle = "Memindai video..."
-                    appendLog("> Memuat file dari Photos...")
-                    Task {
-                        if let movie = try? await newItem.loadTransferable(type: MovieFile.self) {
-                            if let oldInput { try? FileManager.default.removeItem(at: oldInput) }
-                            if let oldOutput { try? FileManager.default.removeItem(at: oldOutput) }
-                            let meta = try? await enhancer.inspectVideo(url: movie.url)
-                            await MainActor.run {
-                                inputURL = movie.url
-                                statusTitle = "Video siap dioptimalkan"
-                                if let meta {
-                                    let mins = Int(meta.durationSec) / 60
-                                    let secs = Int(meta.durationSec) % 60
-                                    appendLog(String(format: "> File: %@ (%.1f MB)", meta.fileName, meta.fileSizeMB))
-                                    appendLog("> Scan: \(meta.width)×\(meta.height) • \(mins)m\(String(format: "%02d", secs))s • READY")
-                                } else {
-                                    appendLog("> Video siap diproses [OK]")
-                                }
-                            }
-                        } else {
-                            await MainActor.run {
-                                statusTitle = "Gagal memuat video"
-                                appendLog("> ERROR: Gagal membaca file video.")
-                            }
-                        }
-                    }
+                    loadFromPhotos(newItem)
                 }
+                .fileImporter(
+                    isPresented: $showFileImporter,
+                    allowedContentTypes: [.movie, .mpeg4Movie, .quickTimeMovie],
+                    allowsMultipleSelection: false
+                ) { handleFileImport($0) }
 
-                // Panel Progres Besar
                 if isProcessing {
                     VStack(spacing: 10) {
                         Text("\(Int(progress * 100))%")
-                            .font(.system(size: 46, weight: .heavy, design: .rounded))
-                            .foregroundStyle(.green)
-                            .monospacedDigit()
-
-                        Text(statusTitle)
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-
-                        ProgressView(value: progress)
-                            .tint(.green)
-                            .scaleEffect(x: 1, y: 1.8, anchor: .center)
-                            .padding(.vertical, 4)
-
+                            .font(.system(size: 44, weight: .heavy, design: .rounded))
+                            .foregroundStyle(.green).monospacedDigit()
+                        Text(statusTitle).font(.subheadline).foregroundStyle(.secondary)
+                        ProgressView(value: progress).tint(.green)
+                            .scaleEffect(x: 1, y: 1.8, anchor: .center).padding(.vertical, 4)
                         Text(selectedMode == .aiRepair ? "AI REPAIR ENGINE • FRAME \(currentFrame)/\(totalFrames)" : "GPU METAL ENGINE • FRAME \(currentFrame)/\(totalFrames)")
-                            .font(.caption2.monospaced())
-                            .tracking(1.2)
-                            .foregroundStyle(.secondary)
-
+                            .font(.caption2.monospaced()).tracking(1.2).foregroundStyle(.secondary)
                         Button("Batalkan", role: .destructive) {
                             enhancer.cancel()
                             appendLog("> Membatalkan proses...")
                         }
-                        .buttonStyle(.bordered)
-                        .padding(.top, 4)
+                        .buttonStyle(.bordered).padding(.top, 2)
                     }
-                    .padding()
-                    .frame(maxWidth: .infinity)
+                    .padding().frame(maxWidth: .infinity)
                     .background(Color.white.opacity(0.05))
                     .clipShape(RoundedRectangle(cornerRadius: 16))
                 } else {
                     if let inputURL {
-                        Button {
-                            startEnhance(url: inputURL)
-                        } label: {
+                        Button { startEnhance(url: inputURL) } label: {
                             Label(
-                                selectedMode == .aiRepair ? "Jernihkan (AI Repair)" : "Jernihkan (Cepat GPU)",
+                                enableOQM
+                                    ? (selectedMode == .aiRepair ? "Jernihkan + OQM (AI)" : "Jernihkan + OQM (GPU)")
+                                    : (selectedMode == .aiRepair ? "Jernihkan (AI Repair)" : "Jernihkan (Cepat GPU)"),
                                 systemImage: selectedMode == .aiRepair ? "sparkles" : "bolt.fill"
                             )
-                            .font(.headline)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 14)
+                            .font(.headline).frame(maxWidth: .infinity).padding(.vertical, 14)
                             .background(selectedMode == .aiRepair ? Color.green : Color.cyan)
-                            .foregroundStyle(.black)
-                            .clipShape(RoundedRectangle(cornerRadius: 14))
+                            .foregroundStyle(.black).clipShape(RoundedRectangle(cornerRadius: 14))
                         }
                     }
 
                     if let outputURL {
-                        Button {
-                            saveToPhotos(url: outputURL)
-                        } label: {
-                            Label("Simpan Hasil ke Galeri", systemImage: "square.and.arrow.down")
-                                .font(.headline)
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 14)
-                                .background(Color.blue)
-                                .foregroundStyle(.white)
-                                .clipShape(RoundedRectangle(cornerRadius: 14))
+                        if outputIsOQM {
+                            VStack(spacing: 6) {
+                                Button { showFileExporter = true } label: {
+                                    Label("Simpan ke Files (Aman OQM)", systemImage: "folder.badge.plus")
+                                        .font(.headline).frame(maxWidth: .infinity).padding(.vertical, 14)
+                                        .background(Color.teal).foregroundStyle(.black)
+                                        .clipShape(RoundedRectangle(cornerRadius: 14))
+                                }
+                                Text("Simpan lewat Files agar header OQM utuh (anti durasi 0:00 di Galeri iOS).")
+                                    .font(.caption2).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                            }
+                        } else {
+                            HStack(spacing: 10) {
+                                Button { saveToPhotos(url: outputURL) } label: {
+                                    Label("Simpan Galeri", systemImage: "square.and.arrow.down")
+                                        .font(.subheadline.weight(.semibold))
+                                        .frame(maxWidth: .infinity).padding(.vertical, 13)
+                                        .background(Color.blue).foregroundStyle(.white)
+                                        .clipShape(RoundedRectangle(cornerRadius: 14))
+                                }
+                                Button { showFileExporter = true } label: {
+                                    Label("Simpan Files", systemImage: "folder.badge.plus")
+                                        .font(.subheadline.weight(.semibold))
+                                        .frame(maxWidth: .infinity).padding(.vertical, 13)
+                                        .background(Color.teal.opacity(0.22)).foregroundStyle(.teal)
+                                        .clipShape(RoundedRectangle(cornerRadius: 14))
+                                }
+                            }
                         }
                     }
                 }
 
-                // Kolom Terminal Info Proses di bagian bawah
                 VStack(alignment: .leading, spacing: 0) {
                     ScrollViewReader { proxy in
                         ScrollView {
@@ -206,87 +224,184 @@ private struct EnhanceHomeView: View {
                         }
                         .onChange(of: logs.count) { _ in
                             if let last = logs.indices.last {
-                                withAnimation(.easeOut(duration: 0.2)) {
-                                    proxy.scrollTo(last, anchor: .bottom)
-                                }
+                                withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(last, anchor: .bottom) }
                             }
                         }
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(Color(red: 0.04, green: 0.05, blue: 0.07))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 16)
-                        .stroke(Color.white.opacity(0.10), lineWidth: 1)
-                )
+                .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.white.opacity(0.10), lineWidth: 1))
                 .clipShape(RoundedRectangle(cornerRadius: 16))
             }
             .padding()
             .navigationBarTitleDisplayMode(.inline)
+            .sheet(isPresented: $showFileExporter) {
+                if let outputURL {
+                    DocumentExportPicker(url: outputURL) { saved in
+                        showFileExporter = false
+                        appendLog(saved ? "> Tersimpan ke Files iOS [OK]" : "> Simpan ke Files dibatalkan.")
+                    }
+                }
+            }
         }
     }
 
     private func lineColor(for line: String) -> Color {
-        if line.contains("[OK]") || line.contains("[ANE OK]") || line.contains("[SYNC]") || line.contains("READY") {
-            return .green
-        } else if line.contains("ERROR") || line.contains("Gagal") {
-            return .red
-        } else if line.contains("Engine:") || line.contains("Target:") {
-            return .cyan
-        }
+        if line.contains("[OK]") || line.contains("[ANE OK]") || line.contains("[SYNC]") || line.contains("[OQM OK]") || line.contains("READY") { return .green }
+        if line.contains("ERROR") || line.contains("Gagal") { return .red }
+        if line.contains("WARN") { return .yellow }
+        if line.contains("Engine:") || line.contains("Target:") || line.contains("OQM:") { return .cyan }
         return Color.white.opacity(0.85)
     }
 
     private func appendLog(_ text: String) {
         logs.append(text)
-        if logs.count > 60 {
-            logs.removeFirst(logs.count - 60)
+        if logs.count > 60 { logs.removeFirst(logs.count - 60) }
+    }
+
+    private func loadFromPhotos(_ item: PhotosPickerItem) {
+        let oldIn = inputURL, oldOut = outputURL
+        outputURL = nil; outputIsOQM = false; progress = 0
+        statusTitle = "Memindai video..."
+        appendLog("> Memuat file dari Photos...")
+        Task {
+            if let movie = try? await item.loadTransferable(type: MovieFile.self) {
+                if let oldIn { try? FileManager.default.removeItem(at: oldIn) }
+                if let oldOut { try? FileManager.default.removeItem(at: oldOut) }
+                await inspectAndSetInput(movie.url)
+            } else {
+                await MainActor.run {
+                    statusTitle = "Gagal memuat video"
+                    appendLog("> ERROR: Gagal membaca file video.")
+                }
+            }
         }
     }
 
+    private func handleFileImport(_ result: Result<[URL], Error>) {
+        switch result {
+        case .success(let urls):
+            guard let picked = urls.first else { return }
+            let oldIn = inputURL, oldOut = outputURL
+            outputURL = nil; outputIsOQM = false; progress = 0
+            statusTitle = "Menyalin dari Files..."
+            appendLog("> Memuat file dari Files iOS...")
+            Task {
+                let accessed = picked.startAccessingSecurityScopedResource()
+                defer { if accessed { picked.stopAccessingSecurityScopedResource() } }
+                let ext = picked.pathExtension.isEmpty ? "mp4" : picked.pathExtension
+                let copyURL = FileManager.default.temporaryDirectory.appendingPathComponent("novedia_in_\(UUID().uuidString).\(ext)")
+                do {
+                    try? FileManager.default.removeItem(at: copyURL)
+                    try FileManager.default.copyItem(at: picked, to: copyURL)
+                    if let oldIn { try? FileManager.default.removeItem(at: oldIn) }
+                    if let oldOut { try? FileManager.default.removeItem(at: oldOut) }
+                    await inspectAndSetInput(copyURL)
+                } catch {
+                    await MainActor.run {
+                        statusTitle = "Gagal menyalin dari Files"
+                        appendLog("> ERROR: \(error.localizedDescription)")
+                    }
+                }
+            }
+        case .failure(let error):
+            appendLog("> ERROR: \(error.localizedDescription)")
+        }
+    }
+
+    private func inspectAndSetInput(_ url: URL) async {
+        let meta = try? await enhancer.inspectVideo(url: url)
+        await MainActor.run {
+            inputURL = url
+            statusTitle = "Video siap dioptimalkan"
+            if let meta {
+                let mins = Int(meta.durationSec) / 60, secs = Int(meta.durationSec) % 60
+                appendLog(String(format: "> File: %@ (%.1f MB)", meta.fileName, meta.fileSizeMB))
+                appendLog("> Scan: \(meta.width)×\(meta.height) • \(mins)m\(String(format: "%02d", secs))s • READY")
+            } else {
+                appendLog("> Video siap diproses [OK]")
+            }
+        }
+    }
+
+    private func timestampTag() -> String {
+        let fmt = DateFormatter()
+        fmt.dateFormat = "yyyyMMdd_HHmmss"
+        return fmt.string(from: Date())
+    }
+
     private func startEnhance(url: URL) {
-        let prevOut = outputURL
-        isProcessing = true
-        progress = 0
-        currentFrame = 0
-        totalFrames = 0
-        outputURL = nil
+        let prevOut = outputURL, runOQM = enableOQM
+        isProcessing = true; progress = 0; currentFrame = 0; totalFrames = 0
+        outputURL = nil; outputIsOQM = false
         statusTitle = selectedMode == .aiRepair ? "Mengoptimalkan detail (AI Repair)..." : "Memproses di GPU Metal..."
         appendLog("> --------------------------------")
-        appendLog("> Memulai mode: \(selectedMode.rawValue)")
+        appendLog("> Memulai mode: \(selectedMode.rawValue)\(runOQM ? " + OQM" : "")")
+        if let prevOut { try? FileManager.default.removeItem(at: prevOut) }
 
-        if let prevOut {
-            try? FileManager.default.removeItem(at: prevOut)
-        }
-
-        let outURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("novedia_out_\(UUID().uuidString).mp4")
+        let stamp = timestampTag()
+        let rawOut = FileManager.default.temporaryDirectory.appendingPathComponent(runOQM ? "novedia_raw_\(stamp).mp4" : "Novedia_\(stamp).mp4")
+        let oqmOut = FileManager.default.temporaryDirectory.appendingPathComponent("Novedia_OQM_\(stamp).mp4")
 
         Task {
             do {
                 try await enhancer.enhance(
                     inputURL: url,
-                    outputURL: outURL,
+                    outputURL: rawOut,
                     mode: selectedMode,
                     onProgress: { p, cur, tot in
                         Task { @MainActor in
-                            self.progress = p
+                            self.progress = runOQM ? (p * 0.90) : p
                             self.currentFrame = cur
                             self.totalFrames = tot
                         }
                     },
-                    onLog: { msg in
-                        Task { @MainActor in
-                            self.appendLog(msg)
+                    onLog: { msg in Task { @MainActor in self.appendLog(msg) } }
+                )
+
+                if runOQM {
+                    await MainActor.run {
+                        self.statusTitle = "Menerapkan patch OQM Silent-Tail..."
+                        self.progress = 0.93
+                        self.appendLog("> OQM: Memulai binary patch Silent-Tail...")
+                    }
+                    do {
+                        let report = try await Task.detached(priority: .userInitiated) {
+                            try SilentTailPatcher.patch(inputURL: rawOut, outputURL: oqmOut)
+                        }.value
+                        try? FileManager.default.removeItem(at: rawOut)
+                        await MainActor.run {
+                            self.outputURL = oqmOut
+                            self.outputIsOQM = true
+                            self.progress = 1.0
+                            self.isProcessing = false
+                            self.statusTitle = "Selesai! Simpan lewat Files agar OQM utuh."
+                            self.appendLog(String(format: "> OQM: +%d frame hening (~%.2fs) • %.1f MB [OQM OK]", report.tailFrames, report.tailDurationSec, report.outputSizeMB))
+                        }
+                    } catch {
+                        try? FileManager.default.removeItem(at: oqmOut)
+                        await MainActor.run {
+                            self.outputURL = rawOut
+                            self.outputIsOQM = false
+                            self.progress = 1.0
+                            self.isProcessing = false
+                            self.statusTitle = "Enhance selesai (OQM dilewati)."
+                            self.appendLog("> WARN: \(error.localizedDescription)")
+                            self.appendLog("> File enhance biasa tetap tersedia.")
                         }
                     }
-                )
-                await MainActor.run {
-                    self.outputURL = outURL
-                    self.isProcessing = false
-                    self.statusTitle = "Selesai! Siap disimpan ke Galeri."
+                } else {
+                    await MainActor.run {
+                        self.outputURL = rawOut
+                        self.outputIsOQM = false
+                        self.isProcessing = false
+                        self.statusTitle = "Selesai! Siap disimpan."
+                    }
                 }
             } catch {
+                try? FileManager.default.removeItem(at: rawOut)
+                try? FileManager.default.removeItem(at: oqmOut)
                 await MainActor.run {
                     self.isProcessing = false
                     self.statusTitle = "Proses terhenti"
@@ -307,11 +422,7 @@ private struct EnhanceHomeView: View {
                 PHAssetChangeRequest.creationRequestForAssetFromVideo(atFileURL: url)
             }) { success, error in
                 Task { @MainActor in
-                    if success {
-                        appendLog("> Tersimpan ke Galeri Photos [OK]")
-                    } else {
-                        appendLog("> ERROR: \(error?.localizedDescription ?? "Gagal simpan")")
-                    }
+                    appendLog(success ? "> Tersimpan ke Galeri Photos [OK]" : "> ERROR: \(error?.localizedDescription ?? "Gagal simpan")")
                 }
             }
         }
