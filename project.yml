@@ -22,7 +22,7 @@ targets:
         INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents: YES
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
         INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone: "UIInterfaceOrientationPortrait"
-        INFOPLIST_KEY_NSPhotoLibraryUsageDescription: "Dibutuhkan untuk memilih video dari galeri."
-        INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription: "Dibutuhkan untuk menyimpan video hasil jernih ke galeri."
+        INFOPLIST_KEY_NSPhotoLibraryUsageDescription: "Required to read full-resolution original videos without iOS re-compression."
+        INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription: "Required to save enhanced videos to your Photos library."
         CODE_SIGNING_ALLOWED: NO
         CODE_SIGNING_REQUIRED: NO

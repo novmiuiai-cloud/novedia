@@ -241,7 +241,7 @@ final class VideoEnhancer: @unchecked Sendable {
         let bytes = (attrs?[.size] as? NSNumber)?.doubleValue ?? 0
         return VideoMetadata(
             fileName: url.lastPathComponent,
-            fileSizeMB: bytes / (1024.0 * 1024.0),
+            fileSizeMB: bytes / (1_000_000.0),
             width: w,
             height: h,
             durationSec: durSec,

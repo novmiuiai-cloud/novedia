@@ -127,14 +127,85 @@ struct RawPhotoVideoPicker: UIViewControllerRepresentable {
                 self.onStartLoading()
             }
 
-            let provider = first.itemProvider
+            if let assetID = first.assetIdentifier {
+                let status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+                if status == .authorized || status == .limited {
+                    self.exportRawAsset(assetID: assetID, fallbackProvider: first.itemProvider)
+                } else if status == .notDetermined {
+                    PHPhotoLibrary.requestAuthorization(for: .readWrite) { newStatus in
+                        if newStatus == .authorized || newStatus == .limited {
+                            self.exportRawAsset(assetID: assetID, fallbackProvider: first.itemProvider)
+                        } else {
+                            self.exportViaItemProvider(first.itemProvider)
+                        }
+                    }
+                } else {
+                    self.exportViaItemProvider(first.itemProvider)
+                }
+            } else {
+                self.exportViaItemProvider(first.itemProvider)
+            }
+        }
+
+        private func exportRawAsset(assetID: String, fallbackProvider: NSItemProvider) {
+            let fetch = PHAsset.fetchAssets(withLocalIdentifiers: [assetID], options: nil)
+            guard let asset = fetch.firstObject else {
+                self.exportViaItemProvider(fallbackProvider)
+                return
+            }
+
+            let resources = PHAssetResource.assetResources(for: asset)
+            let chosen = resources.first(where: { $0.type == .fullSizeVideo })
+                ?? resources.first(where: { $0.type == .video })
+            guard let resource = chosen else {
+                self.exportViaItemProvider(fallbackProvider)
+                return
+            }
+
+            do {
+                let folder = FileManager.default.temporaryDirectory
+                    .appendingPathComponent("in_\(UUID().uuidString.prefix(8))", isDirectory: true)
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+
+                let rawName = resource.originalFilename.trimmingCharacters(in: .whitespacesAndNewlines)
+                let safeName = (rawName.isEmpty ? "video.mp4" : rawName).replacingOccurrences(of: "/", with: "_")
+                let destURL = folder.appendingPathComponent(safeName)
+                if FileManager.default.fileExists(atPath: destURL.path) {
+                    try FileManager.default.removeItem(at: destURL)
+                }
+
+                let options = PHAssetResourceRequestOptions()
+                options.isNetworkAccessAllowed = true
+
+                PHAssetResourceManager.default().writeData(for: resource, toFile: destURL, options: options) { error in
+                    if let error = error {
+                        try? FileManager.default.removeItem(at: folder)
+                        if (error as NSError).code != NSUserCancelledError {
+                            self.exportViaItemProvider(fallbackProvider)
+                        } else {
+                            DispatchQueue.main.async {
+                                self.onPick(.failure(error))
+                            }
+                        }
+                        return
+                    }
+                    DispatchQueue.main.async {
+                        self.onPick(.success(destURL))
+                    }
+                }
+            } catch {
+                self.exportViaItemProvider(fallbackProvider)
+            }
+        }
+
+        private func exportViaItemProvider(_ provider: NSItemProvider) {
             let typeID: String
-            if provider.hasItemConformingToTypeIdentifier(UTType.movie.identifier) {
-                typeID = UTType.movie.identifier
-            } else if provider.hasItemConformingToTypeIdentifier(UTType.mpeg4Movie.identifier) {
+            if provider.hasItemConformingToTypeIdentifier(UTType.mpeg4Movie.identifier) {
                 typeID = UTType.mpeg4Movie.identifier
             } else if provider.hasItemConformingToTypeIdentifier(UTType.quickTimeMovie.identifier) {
                 typeID = UTType.quickTimeMovie.identifier
+            } else if provider.hasItemConformingToTypeIdentifier(UTType.movie.identifier) {
+                typeID = UTType.movie.identifier
             } else {
                 typeID = UTType.audiovisualContent.identifier
             }
@@ -509,7 +580,7 @@ VStack(alignment: .leading, spacing: 0) {
     private func fileSizeMB(at url: URL) -> Double {
         let attrs = try? FileManager.default.attributesOfItem(atPath: url.path)
         let bytes = (attrs?[.size] as? NSNumber)?.doubleValue ?? 0
-        return bytes / (1024.0 * 1024.0)
+        return bytes / 1_000_000.0
     }
 
     private func handleImportedCopy(_ result: Result<URL, Error>?, source: String = "Files") {
