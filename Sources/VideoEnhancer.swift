@@ -125,7 +125,7 @@ final class VideoEnhancer: @unchecked Sendable {
         let font = CTFontCreateWithName("HelveticaNeue" as CFString, fontSize, nil)
         let attrs: [NSAttributedString.Key: Any] = [
             NSAttributedString.Key(kCTFontAttributeName as String): font,
-            NSAttributedString.Key(kCTForegroundColorAttributeName as String): CGColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 1.0)
+            NSAttributedString.Key(kCTForegroundColorAttributeName as String): CGColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 0.35)
         ]
         let attrStr = NSAttributedString(string: "novedia", attributes: attrs)
         let line = CTLineCreateWithAttributedString(attrStr)
@@ -313,7 +313,7 @@ final class VideoEnhancer: @unchecked Sendable {
         } else {
             onLog("> Engine: Fast GPU Metal [OK]")
         }
-        onLog("> Watermark: \"novedia\" 10px white • diagonal [LOCKED]")
+        onLog("> Watermark: \"novedia\" 10px white 35% • diagonal [LOCKED]")
         onLog("> Audio: \(audioTrack != nil ? "AAC 192kbps Stereo [SYNC]" : "No Audio")")
         onLog("> Memulai render \(estTotalFrames) frame...")
 
