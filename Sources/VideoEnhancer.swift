@@ -656,6 +656,13 @@ final class VideoEnhancer: @unchecked Sendable {
                         if mode == .aiRepair {
                             if let aiOut = self.runSmartTiledAI(on: ciImage, targetWidth: targetWidth, targetHeight: targetHeight) {
                                 var baseImg = ciImage
+
+                                let preClean = CIFilter.noiseReduction()
+                                preClean.inputImage = baseImg
+                                preClean.noiseLevel = 0.008
+                                preClean.sharpness = 0.35
+                                if let out = preClean.outputImage { baseImg = out }
+
                                 if needsScale {
                                     let lanczos = CIFilter.lanczosScaleTransform()
                                     lanczos.inputImage = baseImg
@@ -671,17 +678,25 @@ final class VideoEnhancer: @unchecked Sendable {
                                 lumaBlend.backgroundImage = baseImg
                                 let colorLockedAI = lumaBlend.outputImage ?? aiAligned
 
+                                // Video resolusi rendah: restorasi AI kuat (0.62); video native 1080p: jaga tekstur mikro asli (0.22)
+                                let aiWeight: Float = shortSide < 900.0 ? 0.62 : 0.22
                                 let blend = CIFilter.dissolveTransition()
                                 blend.inputImage = baseImg
                                 blend.targetImage = colorLockedAI
-                                blend.time = 0.72
-                                ciImage = blend.outputImage ?? colorLockedAI
+                                blend.time = aiWeight
+                                ciImage = blend.outputImage ?? baseImg
 
-                                let microCrisp = CIFilter.unsharpMask()
-                                microCrisp.inputImage = ciImage
-                                microCrisp.radius = 0.55
-                                microCrisp.intensity = 0.18
-                                if let out = microCrisp.outputImage { ciImage = out }
+                                let microDetail = CIFilter.sharpenLuminance()
+                                microDetail.inputImage = ciImage
+                                microDetail.sharpness = 0.30
+                                microDetail.radius = 0.65
+                                if let out = microDetail.outputImage { ciImage = out }
+
+                                let crispEdge = CIFilter.unsharpMask()
+                                crispEdge.inputImage = ciImage
+                                crispEdge.radius = 0.80
+                                crispEdge.intensity = 0.56
+                                if let out = crispEdge.outputImage { ciImage = out }
 
                                 ciImage = self.applyPunchyHDGrade(to: ciImage)
                             } else {
@@ -802,7 +817,7 @@ final class VideoEnhancer: @unchecked Sendable {
 
         let outAttrs = try? FileManager.default.attributesOfItem(atPath: outputURL.path)
         let outMB = ((outAttrs?[.size] as? NSNumber)?.doubleValue ?? 0) / (1024.0 * 1024.0)
-        onLog(String(format: "> Output: %.1f MB • HEVC Complete [OK]", outMB))
+        onLog(String(format: "> Output: %.1f MB • %@ Complete [OK]", outMB, codec.shortLabel))
         onProgress(1.0, estTotalFrames, estTotalFrames)
     }
 }

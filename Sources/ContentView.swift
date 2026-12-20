@@ -300,6 +300,7 @@ struct ContentView: View {
 private struct EnhanceHomeView: View {
     @ObservedObject var zernio: ZernioStore
     @State private var inputFileSizeMB: Double = 0
+    @AppStorage(OutputVideoCodec.storageKey) private var selectedCodecRaw: String = OutputVideoCodec.h264AntiLag.rawValue
     @State private var activeSheet: ActiveSheet?
     @State private var inputURL: URL?
     @State private var outputURL: URL?
@@ -318,6 +319,7 @@ private struct EnhanceHomeView: View {
     @State private var enhancer = VideoEnhancer()
 
     private var isBusy: Bool { isProcessing || isUploading }
+    private var activeCodec: OutputVideoCodec { OutputVideoCodec(rawValue: selectedCodecRaw) ?? .h264AntiLag }
     private var canDirectUpload: Bool { zernio.hasAPIKey && zernio.selectedAccount != nil }
 
     var body: some View {
@@ -384,139 +386,228 @@ private struct EnhanceHomeView: View {
                     }
                     .disabled(isBusy)
                 }
-VStack(alignment: .leading, spacing: 0) {
-                    ScrollViewReader { proxy in
-                        ScrollView {
-                            LazyVStack(alignment: .leading, spacing: 6) {
-                                ForEach(Array(logs.enumerated()), id: \.offset) { idx, line in
-                                    Text(line)
-                                        .font(.system(size: 12, weight: .medium, design: .monospaced))
-                                        .foregroundStyle(lineColor(for: line))
-                                        .frame(maxWidth: .infinity, alignment: .leading)
-                                        .id(idx)
-                                }
-                            }
-                            .padding(14)
-                        }
-                        .onChange(of: logs.count) { _ in
-                            if let last = logs.indices.last {
-                                withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(last, anchor: .bottom) }
-                            }
-                        }
-                    }
-                }
-                .frame(maxWidth: .infinity)
-                    .frame(height: 235)
-                .background(Color(red: 0.04, green: 0.05, blue: 0.07))
-                .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.white.opacity(0.10), lineWidth: 1))
-                .clipShape(RoundedRectangle(cornerRadius: 16))
-
-                    VStack(spacing: 10) {
+// Slot Progres & Aksi Statis di Atas Log (Tinggi Terkunci 124pt)
+                    ZStack {
                         if isBusy {
-                    VStack(spacing: 10) {
-                        Text("\(Int(progress * 100))%")
-                            .font(.system(size: 36, weight: .heavy, design: .rounded))
-                            .foregroundStyle(isUploading ? .pink : .green).monospacedDigit()
-                        Text(statusTitle).font(.subheadline).foregroundStyle(.secondary)
-                        ProgressView(value: progress).tint(isUploading ? .pink : .green)
-                            .scaleEffect(x: 1, y: 1.8, anchor: .center).padding(.vertical, 4)
-                        Text(
-                            isUploading
-                                ? "ZERNIO DIRECT STREAM • \(zernio.selectedAccount?.handleLabel ?? "TikTok")"
-                                : (selectedMode == .aiRepair ? "AI REPAIR ENGINE • FRAME \(currentFrame)/\(totalFrames)" : "GPU METAL ENGINE • FRAME \(currentFrame)/\(totalFrames)")
-                        )
-                        .font(.caption2.monospaced()).tracking(1.2).foregroundStyle(.secondary)
+                            VStack(spacing: 10) {
+                                HStack(alignment: .center, spacing: 12) {
+                                    Text("\(Int(progress * 100))%")
+                                        .font(.system(size: 34, weight: .heavy, design: .rounded))
+                                        .foregroundStyle(isUploading ? .pink : .green)
+                                        .monospacedDigit()
 
-                        if isProcessing {
-                            Button("Cancel", role: .destructive) {
-                                enhancer.cancel()
-                                appendLog("> Cancelling process...")
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(statusTitle)
+                                            .font(.caption.weight(.semibold))
+                                            .foregroundStyle(.white)
+                                            .lineLimit(1)
+                                        Text(
+                                            isUploading
+                                            ? "ZERNIO DIRECT • \(zernio.selectedAccount?.handleLabel ?? "TIKTOK")"
+                                            : "\(selectedMode == .aiRepair ? "AI REPAIR" : "FAST GPU") • \(activeCodec.shortLabel)\(totalFrames > 0 ? " • \(currentFrame)/\(totalFrames)" : "")"
+                                        )
+                                        .font(.system(size: 10, weight: .medium, design: .monospaced))
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                    }
+
+                                    Spacer(minLength: 4)
+
+                                    if isProcessing {
+                                        Button("Cancel", role: .destructive) {
+                                            enhancer.cancel()
+                                            appendLog("> Cancelling process...")
+                                        }
+                                        .font(.caption.weight(.semibold))
+                                        .buttonStyle(.bordered)
+                                    }
+                                }
+
+                                ProgressView(value: progress)
+                                    .tint(isUploading ? .pink : .green)
+                                    .scaleEffect(x: 1, y: 1.8, anchor: .center)
                             }
-                            .buttonStyle(.bordered).padding(.top, 2)
-                        }
-                    }
-                    .padding().frame(maxWidth: .infinity)
-                    .background(Color.white.opacity(0.05))
-                    .clipShape(RoundedRectangle(cornerRadius: 16))
-                } else {
-                    if let inputURL {
-                        Button { startEnhance(url: inputURL) } label: {
-                            Label(
-                                enableOQM
-                                    ? (selectedMode == .aiRepair ? "Enhance + OQM (AI)" : "Enhance + OQM (GPU)")
-                                    : (selectedMode == .aiRepair ? "Enhance (AI Repair)" : "Enhance (Fast GPU)"),
-                                systemImage: selectedMode == .aiRepair ? "sparkles" : "bolt.fill"
-                            )
-                            .font(.headline).frame(maxWidth: .infinity).padding(.vertical, 14)
-                            .background(selectedMode == .aiRepair ? Color.green : Color.cyan)
-                            .foregroundStyle(.black).clipShape(RoundedRectangle(cornerRadius: 14))
-                        }
-                    }
-
-                    if let outputURL {
-                        if outputIsOQM {
-                            VStack(spacing: 6) {
-                                if canDirectUpload {
-                                    HStack(spacing: 10) {
-                                        Button { activeSheet = .uploadTikTok(outputURL) } label: {
-                                            Label("Upload TikTok", systemImage: "paperplane.fill")
-                                                .font(.subheadline.weight(.bold))
-                                                .frame(maxWidth: .infinity).padding(.vertical, 14)
-                                                .background(Color.pink).foregroundStyle(.white)
-                                                .clipShape(RoundedRectangle(cornerRadius: 14))
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 12)
+                        } else if let outputURL {
+                            VStack(spacing: 8) {
+                                if outputIsOQM {
+                                    if canDirectUpload {
+                                        HStack(spacing: 10) {
+                                            Button { activeSheet = .uploadTikTok(outputURL) } label: {
+                                                Label("Upload TikTok", systemImage: "paperplane.fill")
+                                                    .font(.subheadline.weight(.bold))
+                                                    .frame(maxWidth: .infinity)
+                                                    .padding(.vertical, 13)
+                                                    .background(Color.pink)
+                                                    .foregroundStyle(.white)
+                                                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                                            }
+                                            Button { activeSheet = .exportFile(outputURL) } label: {
+                                                Label("Save to Files", systemImage: "folder.badge.plus")
+                                                    .font(.subheadline.weight(.semibold))
+                                                    .frame(maxWidth: .infinity)
+                                                    .padding(.vertical, 13)
+                                                    .background(Color.teal)
+                                                    .foregroundStyle(.black)
+                                                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                                            }
+                                        }
+                                        HStack {
+                                            Text("Account: \(zernio.selectedAccount?.handleLabel ?? "-")")
+                                                .font(.caption2)
+                                                .foregroundStyle(.secondary)
+                                            Spacer()
+                                            if let inputURL {
+                                                Button { startEnhance(url: inputURL) } label: {
+                                                    Label("Re-enhance", systemImage: "arrow.clockwise")
+                                                        .font(.caption2.weight(.semibold))
+                                                        .foregroundStyle(.cyan)
+                                                }
+                                            }
+                                        }
+                                    } else {
+                                        Button { activeSheet = .exportFile(outputURL) } label: {
+                                            Label("Save to Files (OQM Safe)", systemImage: "folder.badge.plus")
+                                                .font(.headline)
+                                                .frame(maxWidth: .infinity)
+                                                .padding(.vertical, 13)
+                                                .background(Color.teal)
+                                                .foregroundStyle(.black)
+                                                .clipShape(RoundedRectangle(cornerRadius: 12))
+                                        }
+                                        HStack {
+                                            Text("Add Zernio API key in Settings for Direct Upload")
+                                                .font(.caption2)
+                                                .foregroundStyle(.secondary)
+                                                .lineLimit(1)
+                                            Spacer()
+                                            if let inputURL {
+                                                Button { startEnhance(url: inputURL) } label: {
+                                                    Label("Re-enhance", systemImage: "arrow.clockwise")
+                                                        .font(.caption2.weight(.semibold))
+                                                        .foregroundStyle(.cyan)
+                                                }
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    HStack(spacing: 8) {
+                                        Button { saveToPhotos(url: outputURL) } label: {
+                                            Label("Photos", systemImage: "square.and.arrow.down")
+                                                .font(.subheadline.weight(.semibold))
+                                                .frame(maxWidth: .infinity)
+                                                .padding(.vertical, 12)
+                                                .background(Color.blue)
+                                                .foregroundStyle(.white)
+                                                .clipShape(RoundedRectangle(cornerRadius: 12))
                                         }
                                         Button { activeSheet = .exportFile(outputURL) } label: {
-                                            Label("Save to Files", systemImage: "folder.badge.plus")
+                                            Label("Files", systemImage: "folder.badge.plus")
                                                 .font(.subheadline.weight(.semibold))
-                                                .frame(maxWidth: .infinity).padding(.vertical, 14)
-                                                .background(Color.teal).foregroundStyle(.black)
-                                                .clipShape(RoundedRectangle(cornerRadius: 14))
+                                                .frame(maxWidth: .infinity)
+                                                .padding(.vertical, 12)
+                                                .background(Color.teal.opacity(0.22))
+                                                .foregroundStyle(.teal)
+                                                .clipShape(RoundedRectangle(cornerRadius: 12))
+                                        }
+                                        if canDirectUpload {
+                                            Button { activeSheet = .uploadTikTok(outputURL) } label: {
+                                                Label("TikTok", systemImage: "paperplane.fill")
+                                                    .font(.subheadline.weight(.semibold))
+                                                    .frame(maxWidth: .infinity)
+                                                    .padding(.vertical, 12)
+                                                    .background(Color.pink)
+                                                    .foregroundStyle(.white)
+                                                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                                            }
                                         }
                                     }
-                                    Text("Active account: \(zernio.selectedAccount?.handleLabel ?? "-") • Direct stream from tmp (prevents 0:00 bug).")
-                                        .font(.caption2).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                                } else {
-                                    Button { activeSheet = .exportFile(outputURL) } label: {
-                                        Label("Save to Files (OQM Safe)", systemImage: "folder.badge.plus")
-                                            .font(.headline).frame(maxWidth: .infinity).padding(.vertical, 14)
-                                            .background(Color.teal).foregroundStyle(.black)
-                                            .clipShape(RoundedRectangle(cornerRadius: 14))
+                                    HStack {
+                                        Text("Saved ready • \(activeCodec.title)")
+                                            .font(.caption2)
+                                            .foregroundStyle(.secondary)
+                                        Spacer()
+                                        if let inputURL {
+                                            Button { startEnhance(url: inputURL) } label: {
+                                                Label("Re-enhance", systemImage: "arrow.clockwise")
+                                                    .font(.caption2.weight(.semibold))
+                                                    .foregroundStyle(.cyan)
+                                            }
+                                        }
                                     }
-                                    Text("Add your Zernio API key in Settings to enable Direct Upload to TikTok.")
-                                        .font(.caption2).foregroundStyle(.secondary).multilineTextAlignment(.center)
                                 }
                             }
+                            .padding(.horizontal, 12)
+                        } else if let inputURL {
+                            VStack(spacing: 8) {
+                                Button { startEnhance(url: inputURL) } label: {
+                                    Label(
+                                        enableOQM
+                                        ? (selectedMode == .aiRepair ? "Enhance + OQM (AI)" : "Enhance + OQM (GPU)")
+                                        : (selectedMode == .aiRepair ? "Enhance (AI Repair)" : "Enhance (Fast GPU)"),
+                                        systemImage: selectedMode == .aiRepair ? "sparkles" : "bolt.fill"
+                                    )
+                                    .font(.headline)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 14)
+                                    .background(selectedMode == .aiRepair ? Color.green : Color.cyan)
+                                    .foregroundStyle(.black)
+                                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                                }
+                                Text("Codec: \(activeCodec.title) • Ready to process")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                            .padding(.horizontal, 12)
                         } else {
-                            HStack(spacing: 8) {
-                                Button { saveToPhotos(url: outputURL) } label: {
-                                    Label("Photos", systemImage: "square.and.arrow.down")
+                            VStack(spacing: 6) {
+                                HStack(spacing: 8) {
+                                    Image(systemName: "film.stack")
+                                        .foregroundStyle(.cyan.opacity(0.8))
+                                    Text("Ready • \(activeCodec.title)")
                                         .font(.subheadline.weight(.semibold))
-                                        .frame(maxWidth: .infinity).padding(.vertical, 13)
-                                        .background(Color.blue).foregroundStyle(.white)
-                                        .clipShape(RoundedRectangle(cornerRadius: 14))
+                                        .foregroundStyle(.white.opacity(0.85))
                                 }
-                                Button { activeSheet = .exportFile(outputURL) } label: {
-                                    Label("Files", systemImage: "folder.badge.plus")
-                                        .font(.subheadline.weight(.semibold))
-                                        .frame(maxWidth: .infinity).padding(.vertical, 13)
-                                        .background(Color.teal.opacity(0.22)).foregroundStyle(.teal)
-                                        .clipShape(RoundedRectangle(cornerRadius: 14))
-                                }
-                                if canDirectUpload {
-                                    Button { activeSheet = .uploadTikTok(outputURL) } label: {
-                                        Label("TikTok", systemImage: "paperplane.fill")
-                                            .font(.subheadline.weight(.semibold))
-                                            .frame(maxWidth: .infinity).padding(.vertical, 13)
-                                            .background(Color.pink).foregroundStyle(.white)
-                                            .clipShape(RoundedRectangle(cornerRadius: 14))
+                                Text("Select a video from Photos or Files above")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                            .padding(.horizontal, 12)
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 124)
+                    .background(Color.white.opacity(0.05))
+                    .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.white.opacity(0.08), lineWidth: 1))
+                    .clipShape(RoundedRectangle(cornerRadius: 16))
+
+                    // Kotak Log Statis di Bawah Panel Progres (Ukuran Tetap, Teks Naik Otomatis)
+                    VStack(alignment: .leading, spacing: 0) {
+                        ScrollViewReader { proxy in
+                            ScrollView {
+                                LazyVStack(alignment: .leading, spacing: 6) {
+                                    ForEach(Array(logs.enumerated()), id: \.offset) { idx, line in
+                                        Text(line)
+                                            .font(.system(size: 12, weight: .medium, design: .monospaced))
+                                            .foregroundStyle(lineColor(for: line))
+                                            .frame(maxWidth: .infinity, alignment: .leading)
+                                            .id(idx)
                                     }
+                                }
+                                .padding(14)
+                            }
+                            .onChange(of: logs.count) { _ in
+                                if let last = logs.indices.last {
+                                    withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(last, anchor: .bottom) }
                                 }
                             }
                         }
                     }
-                }
-                    }
-                    Spacer(minLength: 0)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(Color(red: 0.04, green: 0.05, blue: 0.07))
+                    .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.white.opacity(0.12), lineWidth: 1))
+                    .clipShape(RoundedRectangle(cornerRadius: 16))
             }
             .padding()
             .navigationBarTitleDisplayMode(.inline)
