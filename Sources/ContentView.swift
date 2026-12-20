@@ -451,7 +451,15 @@ VStack(alignment: .leading, spacing: 0) {
             .navigationBarTitleDisplayMode(.inline)
             .sheet(item: $activeSheet) { sheet in
                 switch sheet {
-                case .importFile:
+                case .pickPhoto:
+                        RawPhotoVideoPicker(
+                            onStartLoading: {
+                                activeSheet = nil
+                                appendLog("> Loading original video from Photos...")
+                            },
+                            onPick: { handleImportedCopy($0, source: "Photos") }
+                        )
+                    case .importFile:
                     DocumentImportPicker { handleImportedCopy($0) }
                 case .exportFile(let url):
                     DocumentExportPicker(url: url) { saved in
@@ -611,7 +619,7 @@ VStack(alignment: .leading, spacing: 0) {
                             self.progress = 1.0
                             self.isProcessing = false
                             self.statusTitle = "Done! Ready to upload or save."
-                            self.appendLog(String(format: "> [OQM OK] +%d silent frames (~%.2fs)", report.silentFrameCount, report.silentDurationSec))
+                            self.appendLog(String(format: "> [OQM OK] +%d silent frames (~%.2fs)", report.tailFrames, report.tailDurationSec))
                             self.appendLog(String(format: "> Output: %@ (%.1f MB -> %.1f MB)", finalOut.lastPathComponent, beforeMB, afterMB))
                         }
                     } catch {
