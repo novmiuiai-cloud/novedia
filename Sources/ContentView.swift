@@ -20,12 +20,14 @@ struct MovieFile: Transferable {
 }
 
 enum ActiveSheet: Identifiable {
+    case pickPhoto
     case importFile
     case exportFile(URL)
     case uploadTikTok(URL)
 
     var id: String {
         switch self {
+        case .pickPhoto: return "pickPhoto"
         case .importFile: return "import"
         case .exportFile(let url): return "export-\(url.lastPathComponent)"
         case .uploadTikTok(let url): return "upload-\(url.lastPathComponent)"
@@ -34,14 +36,16 @@ enum ActiveSheet: Identifiable {
 }
 
 struct DocumentImportPicker: UIViewControllerRepresentable {
-    let onPick: (Result<URL, Error>?) -> Void
+    var onPick: (Result<URL, Error>?) -> Void
+
     func makeCoordinator() -> Coordinator { Coordinator(onPick: onPick) }
 
     func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
-        let types: [UTType] = [.movie, .video, .mpeg4Movie, .quickTimeMovie, .audiovisualContent, .data]
-        let picker = UIDocumentPickerViewController(forOpeningContentTypes: types, asCopy: true)
+        let picker = UIDocumentPickerViewController(
+            forOpeningContentTypes: [.movie, .video, .mpeg4Movie, .quickTimeMovie, .audiovisualContent, .data],
+            asCopy: true
+        )
         picker.allowsMultipleSelection = false
-        picker.shouldShowFileExtensions = true
         picker.delegate = context.coordinator
         return picker
     }
@@ -53,22 +57,137 @@ struct DocumentImportPicker: UIViewControllerRepresentable {
         init(onPick: @escaping (Result<URL, Error>?) -> Void) { self.onPick = onPick }
 
         func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
-            guard let picked = urls.first else { onPick(nil); return }
-            let accessed = picked.startAccessingSecurityScopedResource()
-            defer { if accessed { picked.stopAccessingSecurityScopedResource() } }
-            let ext = picked.pathExtension.isEmpty ? "mp4" : picked.pathExtension
-            let copyURL = FileManager.default.temporaryDirectory
-                .appendingPathComponent("novedia_in_\(UUID().uuidString).\(ext)")
+            guard let srcURL = urls.first else { onPick(nil); return }
+            let accessing = srcURL.startAccessingSecurityScopedResource()
+            defer { if accessing { srcURL.stopAccessingSecurityScopedResource() } }
             do {
-                try? FileManager.default.removeItem(at: copyURL)
-                try FileManager.default.copyItem(at: picked, to: copyURL)
-                onPick(.success(copyURL))
+                let folder = FileManager.default.temporaryDirectory
+                    .appendingPathComponent("in_\(UUID().uuidString.prefix(8))", isDirectory: true)
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                let origName = srcURL.lastPathComponent.isEmpty ? "video.mp4" : srcURL.lastPathComponent
+                let destURL = folder.appendingPathComponent(origName)
+                if FileManager.default.fileExists(atPath: destURL.path) {
+                    try FileManager.default.removeItem(at: destURL)
+                }
+                try FileManager.default.copyItem(at: srcURL, to: destURL)
+                onPick(.success(destURL))
             } catch {
                 onPick(.failure(error))
             }
         }
 
-        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) { onPick(nil) }
+        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+            onPick(nil)
+        }
+    }
+}
+
+struct RawPhotoVideoPicker: UIViewControllerRepresentable {
+    var onStartLoading: () -> Void
+    var onPick: (Result<URL, Error>?) -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onStartLoading: onStartLoading, onPick: onPick)
+    }
+
+    func makeUIViewController(context: Context) -> PHPickerViewController {
+        var config = PHPickerConfiguration(photoLibrary: .shared())
+        config.filter = .videos
+        config.selectionLimit = 1
+        config.preferredAssetRepresentationMode = .current
+        let picker = PHPickerViewController(configuration: config)
+        picker.delegate = context.coordinator
+        return picker
+    }
+
+    func updateUIViewController(_ uiViewController: PHPickerViewController, context: Context) {}
+
+    final class Coordinator: NSObject, PHPickerViewControllerDelegate {
+        let onStartLoading: () -> Void
+        let onPick: (Result<URL, Error>?) -> Void
+        private var didFinish = false
+
+        init(onStartLoading: @escaping () -> Void, onPick: @escaping (Result<URL, Error>?) -> Void) {
+            self.onStartLoading = onStartLoading
+            self.onPick = onPick
+        }
+
+        func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
+            guard !didFinish else { return }
+            didFinish = true
+
+            guard let first = results.first else {
+                DispatchQueue.main.async {
+                    self.onPick(nil)
+                }
+                return
+            }
+
+            DispatchQueue.main.async {
+                self.onStartLoading()
+            }
+
+            let provider = first.itemProvider
+            let typeID: String
+            if provider.hasItemConformingToTypeIdentifier(UTType.movie.identifier) {
+                typeID = UTType.movie.identifier
+            } else if provider.hasItemConformingToTypeIdentifier(UTType.mpeg4Movie.identifier) {
+                typeID = UTType.mpeg4Movie.identifier
+            } else if provider.hasItemConformingToTypeIdentifier(UTType.quickTimeMovie.identifier) {
+                typeID = UTType.quickTimeMovie.identifier
+            } else {
+                typeID = UTType.audiovisualContent.identifier
+            }
+
+            provider.loadFileRepresentation(forTypeIdentifier: typeID) { srcURL, error in
+                if let error = error {
+                    DispatchQueue.main.async {
+                        self.onPick(.failure(error))
+                    }
+                    return
+                }
+                guard let srcURL = srcURL else {
+                    let err = NSError(
+                        domain: "NovediaPicker",
+                        code: -1,
+                        userInfo: [NSLocalizedDescriptionKey: "Failed to read original video from Photos."]
+                    )
+                    DispatchQueue.main.async {
+                        self.onPick(.failure(err))
+                    }
+                    return
+                }
+                do {
+                    let folder = FileManager.default.temporaryDirectory
+                        .appendingPathComponent("in_\(UUID().uuidString.prefix(8))", isDirectory: true)
+                    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+
+                    let ext = srcURL.pathExtension.isEmpty ? "mov" : srcURL.pathExtension
+                    let suggested = provider.suggestedName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    let rawBase = suggested.isEmpty ? srcURL.deletingPathExtension().lastPathComponent : suggested
+                    let safeBase = rawBase.replacingOccurrences(of: "/", with: "_")
+                    let finalName: String
+                    if safeBase.lowercased().hasSuffix(".\(ext.lowercased())") {
+                        finalName = safeBase
+                    } else {
+                        finalName = "\(safeBase).\(ext)"
+                    }
+                    let destURL = folder.appendingPathComponent(finalName)
+                    if FileManager.default.fileExists(atPath: destURL.path) {
+                        try FileManager.default.removeItem(at: destURL)
+                    }
+                    try FileManager.default.copyItem(at: srcURL, to: destURL)
+
+                    DispatchQueue.main.async {
+                        self.onPick(.success(destURL))
+                    }
+                } catch {
+                    DispatchQueue.main.async {
+                        self.onPick(.failure(error))
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -109,7 +228,7 @@ struct ContentView: View {
 
 private struct EnhanceHomeView: View {
     @ObservedObject var zernio: ZernioStore
-    @State private var selectedItem: PhotosPickerItem?
+    @State private var inputFileSizeMB: Double = 0
     @State private var activeSheet: ActiveSheet?
     @State private var inputURL: URL?
     @State private var outputURL: URL?
@@ -123,10 +242,7 @@ private struct EnhanceHomeView: View {
     @State private var totalFrames = 0
     @State private var statusTitle = "Ready to process video"
     @State private var logs: [String] = [
-        "> Novedia Engine v4.4 • ANE + HEVC + OQM",
-        "> Direct Upload: Zernio API (BYOK Keychain)",
-        "> Limit: 1080p • < 100 MB • Audio Sync",
-        "> Waiting for video from Photos or Files..."
+        "> Waiting for input video..."
     ]
     @State private var enhancer = VideoEnhancer()
 
@@ -153,7 +269,7 @@ private struct EnhanceHomeView: View {
                                 endPoint: .trailing
                             )
                         )
-                    Text("NOVEDIA ENGINE V4.4 • OQM + ZERNIO")
+                    Text("NOVEDIA V4.5")
                         .font(.caption2.monospaced()).tracking(1.4).foregroundStyle(.secondary)
                 }
                 .padding(.top, 4)
@@ -165,18 +281,10 @@ private struct EnhanceHomeView: View {
                 .disabled(isBusy)
 
                 HStack {
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack(spacing: 6) {
-                            Text("OQM Silent-Tail").font(.subheadline.weight(.semibold))
-                            Text("MIT")
-                                .font(.system(size: 9, weight: .bold, design: .monospaced))
-                                .padding(.horizontal, 6).padding(.vertical, 2)
-                                .background(Color.teal.opacity(0.22)).foregroundStyle(.teal).clipShape(Capsule())
-                        }
-                        Text("Anti-compression binary patch • direct to Zernio / Files")
-                            .font(.caption2).foregroundStyle(.secondary)
-                    }
-                    Spacer()
+                    Text("Anti-compression method")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.white)
+                        Spacer()
                     Toggle("", isOn: $enableOQM).labelsHidden().tint(.teal)
                 }
                 .padding(.horizontal, 14).padding(.vertical, 10)
@@ -185,14 +293,16 @@ private struct EnhanceHomeView: View {
                 .disabled(isBusy)
 
                 HStack(spacing: 10) {
-                    PhotosPicker(selection: $selectedItem, matching: .videos) {
-                        Label(inputURL == nil ? "Photos" : "Change Photos", systemImage: "photo.on.rectangle.angled")
-                            .font(.subheadline.weight(.semibold))
-                            .frame(maxWidth: .infinity).padding(.vertical, 13)
-                            .background(Color.cyan.opacity(0.16)).foregroundStyle(.cyan)
-                            .clipShape(RoundedRectangle(cornerRadius: 14))
-                    }
-                    .disabled(isBusy)
+                    Button { activeSheet = .pickPhoto } label: {
+                            Label("Photos", systemImage: "photo.on.rectangle.angled")
+                                .font(.subheadline.weight(.semibold))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 12)
+                                .background(Color.cyan.opacity(0.16))
+                                .foregroundStyle(.cyan)
+                                .clipShape(RoundedRectangle(cornerRadius: 12))
+                        }
+                        .disabled(isBusy)
 
                     Button { activeSheet = .importFile } label: {
                         Label("Files", systemImage: "folder.fill")
@@ -203,15 +313,38 @@ private struct EnhanceHomeView: View {
                     }
                     .disabled(isBusy)
                 }
-                .onChange(of: selectedItem) { newItem in
-                    guard let newItem else { return }
-                    loadFromPhotos(newItem)
+VStack(alignment: .leading, spacing: 0) {
+                    ScrollViewReader { proxy in
+                        ScrollView {
+                            LazyVStack(alignment: .leading, spacing: 6) {
+                                ForEach(Array(logs.enumerated()), id: \.offset) { idx, line in
+                                    Text(line)
+                                        .font(.system(size: 12, weight: .medium, design: .monospaced))
+                                        .foregroundStyle(lineColor(for: line))
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .id(idx)
+                                }
+                            }
+                            .padding(14)
+                        }
+                        .onChange(of: logs.count) { _ in
+                            if let last = logs.indices.last {
+                                withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(last, anchor: .bottom) }
+                            }
+                        }
+                    }
                 }
+                .frame(maxWidth: .infinity)
+                    .frame(height: 235)
+                .background(Color(red: 0.04, green: 0.05, blue: 0.07))
+                .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.white.opacity(0.10), lineWidth: 1))
+                .clipShape(RoundedRectangle(cornerRadius: 16))
 
-                if isBusy {
+                    VStack(spacing: 10) {
+                        if isBusy {
                     VStack(spacing: 10) {
                         Text("\(Int(progress * 100))%")
-                            .font(.system(size: 44, weight: .heavy, design: .rounded))
+                            .font(.system(size: 36, weight: .heavy, design: .rounded))
                             .foregroundStyle(isUploading ? .pink : .green).monospacedDigit()
                         Text(statusTitle).font(.subheadline).foregroundStyle(.secondary)
                         ProgressView(value: progress).tint(isUploading ? .pink : .green)
@@ -311,32 +444,8 @@ private struct EnhanceHomeView: View {
                         }
                     }
                 }
-
-                VStack(alignment: .leading, spacing: 0) {
-                    ScrollViewReader { proxy in
-                        ScrollView {
-                            LazyVStack(alignment: .leading, spacing: 6) {
-                                ForEach(Array(logs.enumerated()), id: \.offset) { idx, line in
-                                    Text(line)
-                                        .font(.system(size: 12, weight: .medium, design: .monospaced))
-                                        .foregroundStyle(lineColor(for: line))
-                                        .frame(maxWidth: .infinity, alignment: .leading)
-                                        .id(idx)
-                                }
-                            }
-                            .padding(14)
-                        }
-                        .onChange(of: logs.count) { _ in
-                            if let last = logs.indices.last {
-                                withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(last, anchor: .bottom) }
-                            }
-                        }
                     }
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(Color(red: 0.04, green: 0.05, blue: 0.07))
-                .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.white.opacity(0.10), lineWidth: 1))
-                .clipShape(RoundedRectangle(cornerRadius: 16))
+                    Spacer(minLength: 0)
             }
             .padding()
             .navigationBarTitleDisplayMode(.inline)
@@ -370,7 +479,7 @@ private struct EnhanceHomeView: View {
         if line.contains("[OK]") || line.contains("[ANE OK]") || line.contains("[SYNC]") || line.contains("[OQM OK]") || line.contains("[UPLOAD OK]") || line.contains("READY") { return .green }
         if line.contains("ERROR") || line.contains("Failed") { return .red }
         if line.contains("WARN") { return .yellow }
-        if line.contains("Engine:") || line.contains("Target:") || line.contains("OQM:") || line.contains("Zernio:") { return .cyan }
+        if line.contains("Engine:") || line.contains("Target:") || line.contains("OQM:") || line.contains("Zernio:") || line.contains("Input:") || line.contains("Output:") { return .cyan }
         return Color.white.opacity(0.85)
     }
 
@@ -379,41 +488,44 @@ private struct EnhanceHomeView: View {
         if logs.count > 60 { logs.removeFirst(logs.count - 60) }
     }
 
-    private func loadFromPhotos(_ item: PhotosPickerItem) {
-        let oldIn = inputURL, oldOut = outputURL
-        outputURL = nil; outputIsOQM = false; progress = 0
-        statusTitle = "Scanning video..."
-        appendLog("> Loading video from Photos...")
-        Task {
-            if let movie = try? await item.loadTransferable(type: MovieFile.self) {
-                if let oldIn { try? FileManager.default.removeItem(at: oldIn) }
-                if let oldOut { try? FileManager.default.removeItem(at: oldOut) }
-                await inspectAndSetInput(movie.url)
-            } else {
-                await MainActor.run {
-                    statusTitle = "Failed to load video"
-                    appendLog("> ERROR: Failed to read video file.")
-                }
-            }
+    private func cleanupTempInput(_ url: URL?) {
+        guard let url = url else { return }
+        let parent = url.deletingLastPathComponent()
+        if parent.lastPathComponent.hasPrefix("in_") {
+            try? FileManager.default.removeItem(at: parent)
+        } else {
+            try? FileManager.default.removeItem(at: url)
         }
     }
 
-    private func handleImportedCopy(_ result: Result<URL, Error>?) {
+    private func fileSizeMB(at url: URL) -> Double {
+        let attrs = try? FileManager.default.attributesOfItem(atPath: url.path)
+        let bytes = (attrs?[.size] as? NSNumber)?.doubleValue ?? 0
+        return bytes / (1024.0 * 1024.0)
+    }
+
+    private func handleImportedCopy(_ result: Result<URL, Error>?, source: String = "Files") {
         activeSheet = nil
-        guard let result else { appendLog("> File import cancelled."); return }
+        guard let result = result else {
+            appendLog("> \(source) selection cancelled.")
+            return
+        }
         switch result {
         case .success(let copyURL):
-            let oldIn = inputURL, oldOut = outputURL
-            outputURL = nil; outputIsOQM = false; progress = 0
-            statusTitle = "Scanning video..."
-            appendLog("> Loading video from iOS Files...")
+            let oldIn = inputURL
+            let oldOut = outputURL
+            outputURL = nil
+            outputIsOQM = false
+            progress = 0
+            if source == "Files" {
+                appendLog("> Loading video from iOS Files...")
+            }
+            cleanupTempInput(oldIn)
+            if let oldOut = oldOut { try? FileManager.default.removeItem(at: oldOut) }
             Task {
-                if let oldIn { try? FileManager.default.removeItem(at: oldIn) }
-                if let oldOut { try? FileManager.default.removeItem(at: oldOut) }
                 await inspectAndSetInput(copyURL)
             }
         case .failure(let error):
-            statusTitle = "Failed to load from Files"
             appendLog("> ERROR: \(error.localizedDescription)")
         }
     }
@@ -422,47 +534,55 @@ private struct EnhanceHomeView: View {
         do {
             let meta = try await enhancer.inspectVideo(url: url)
             await MainActor.run {
-                inputURL = url
-                statusTitle = "Video ready to enhance"
-                let mins = Int(meta.durationSec) / 60, secs = Int(meta.durationSec) % 60
-                appendLog(String(format: "> File: %@ (%.1f MB)", meta.fileName, meta.fileSizeMB))
-                appendLog("> Scan: \(meta.width)×\(meta.height) • \(mins)m\(String(format: "%02d", secs))s • READY")
+                self.inputURL = url
+                self.inputFileSizeMB = meta.fileSizeMB
+                let mins = Int(meta.durationSec) / 60
+                let secs = Int(meta.durationSec) % 60
+                self.appendLog(String(format: "> Input: %@ (%.1f MB)", meta.fileName, meta.fileSizeMB))
+                self.appendLog("> Video: \(meta.width)×\(meta.height) • \(mins)m\(String(format: "%02d", secs))s")
+                self.statusTitle = "Ready to enhance"
             }
         } catch {
-            try? FileManager.default.removeItem(at: url)
             await MainActor.run {
-                inputURL = nil
-                statusTitle = "Invalid file"
-                appendLog("> ERROR: \(error.localizedDescription)")
+                self.appendLog("> ERROR: \(error.localizedDescription)")
             }
         }
     }
 
     private func timestampTag() -> String {
         let fmt = DateFormatter()
-        fmt.dateFormat = "yyyyMMdd_HHmmss"
+        fmt.dateFormat = "HHmmss"
         return fmt.string(from: Date())
     }
 
     private func startEnhance(url: URL) {
-        let prevOut = outputURL, runOQM = enableOQM
-        isProcessing = true; progress = 0; currentFrame = 0; totalFrames = 0
-        outputURL = nil; outputIsOQM = false
-        statusTitle = selectedMode == .aiRepair ? "Enhancing details (AI Repair)..." : "Processing on Metal GPU..."
-        appendLog("> --------------------------------")
-        appendLog("> Starting mode: \(selectedMode.rawValue)\(runOQM ? " + OQM" : "")")
-        if let prevOut { try? FileManager.default.removeItem(at: prevOut) }
+        let prevOut = outputURL
+        let runOQM = enableOQM
+        let activeCodec = OutputVideoCodec.saved
+        let beforeMB = inputFileSizeMB > 0 ? inputFileSizeMB : fileSizeMB(at: url)
 
+        isProcessing = true
+        progress = 0
+        currentFrame = 0
+        totalFrames = 0
+        outputURL = nil
+        outputIsOQM = false
+        statusTitle = selectedMode == .aiRepair ? "Enhancing details (AI Repair)..." : "Enhancing video (Fast GPU)..."
+        appendLog("> --------------------------------")
+        appendLog("> Mode: \(selectedMode.rawValue) • \(activeCodec.shortLabel)\(runOQM ? " + OQM" : "")")
+
+        if let prevOut = prevOut { try? FileManager.default.removeItem(at: prevOut) }
         let stamp = timestampTag()
-        let rawOut = FileManager.default.temporaryDirectory.appendingPathComponent(runOQM ? "novedia_raw_\(stamp).mp4" : "Novedia_\(stamp).mp4")
-        let oqmOut = FileManager.default.temporaryDirectory.appendingPathComponent("Novedia_OQM_\(stamp).mp4")
+        let stageOut = FileManager.default.temporaryDirectory.appendingPathComponent("novedia_stage_\(stamp).mp4")
+        let finalOut = FileManager.default.temporaryDirectory.appendingPathComponent("novedia_\(stamp).mp4")
 
         Task {
             do {
                 try await enhancer.enhance(
                     inputURL: url,
-                    outputURL: rawOut,
+                    outputURL: stageOut,
                     mode: selectedMode,
+                    codec: activeCodec,
                     onProgress: { p, cur, tot in
                         Task { @MainActor in
                             self.progress = runOQM ? (p * 0.90) : p
@@ -475,46 +595,57 @@ private struct EnhanceHomeView: View {
 
                 if runOQM {
                     await MainActor.run {
-                        self.statusTitle = "Applying OQM Silent-Tail patch..."
+                        self.statusTitle = "Applying anti-compression patch..."
                         self.progress = 0.93
                         self.appendLog("> OQM: Running Silent-Tail binary patch...")
                     }
                     do {
                         let report = try await Task.detached(priority: .userInitiated) {
-                            try SilentTailPatcher.patch(inputURL: rawOut, outputURL: oqmOut)
+                            try SilentTailPatcher.patch(inputURL: stageOut, outputURL: finalOut)
                         }.value
-                        try? FileManager.default.removeItem(at: rawOut)
+                        try? FileManager.default.removeItem(at: stageOut)
+                        let afterMB = fileSizeMB(at: finalOut)
                         await MainActor.run {
-                            self.outputURL = oqmOut
+                            self.outputURL = finalOut
                             self.outputIsOQM = true
                             self.progress = 1.0
                             self.isProcessing = false
-                            self.statusTitle = "Done! Ready to upload to TikTok or save to Files."
-                            self.appendLog(String(format: "> OQM: +%d silent frames (~%.2fs) • %.1f MB [OQM OK]", report.tailFrames, report.tailDurationSec, report.outputSizeMB))
+                            self.statusTitle = "Done! Ready to upload or save."
+                            self.appendLog(String(format: "> [OQM OK] +%d silent frames (~%.2fs)", report.silentFrameCount, report.silentDurationSec))
+                            self.appendLog(String(format: "> Output: %@ (%.1f MB -> %.1f MB)", finalOut.lastPathComponent, beforeMB, afterMB))
                         }
                     } catch {
-                        try? FileManager.default.removeItem(at: oqmOut)
+                        try? FileManager.default.removeItem(at: finalOut)
+                        try? FileManager.default.moveItem(at: stageOut, to: finalOut)
+                        let fallbackURL = FileManager.default.fileExists(atPath: finalOut.path) ? finalOut : stageOut
+                        let afterMB = fileSizeMB(at: fallbackURL)
                         await MainActor.run {
-                            self.outputURL = rawOut
+                            self.outputURL = fallbackURL
                             self.outputIsOQM = false
                             self.progress = 1.0
                             self.isProcessing = false
                             self.statusTitle = "Enhance complete (OQM skipped)."
                             self.appendLog("> WARN: \(error.localizedDescription)")
-                            self.appendLog("> Standard enhanced video is still available.")
+                            self.appendLog(String(format: "> Output: %@ (%.1f MB -> %.1f MB)", fallbackURL.lastPathComponent, beforeMB, afterMB))
                         }
                     }
                 } else {
+                    try? FileManager.default.removeItem(at: finalOut)
+                    try? FileManager.default.moveItem(at: stageOut, to: finalOut)
+                    let readyURL = FileManager.default.fileExists(atPath: finalOut.path) ? finalOut : stageOut
+                    let afterMB = fileSizeMB(at: readyURL)
                     await MainActor.run {
-                        self.outputURL = rawOut
+                        self.outputURL = readyURL
                         self.outputIsOQM = false
+                        self.progress = 1.0
                         self.isProcessing = false
                         self.statusTitle = "Done! Ready to save."
+                        self.appendLog(String(format: "> Output [OK]: %@ (%.1f MB -> %.1f MB)", readyURL.lastPathComponent, beforeMB, afterMB))
                     }
                 }
             } catch {
-                try? FileManager.default.removeItem(at: rawOut)
-                try? FileManager.default.removeItem(at: oqmOut)
+                try? FileManager.default.removeItem(at: stageOut)
+                try? FileManager.default.removeItem(at: finalOut)
                 await MainActor.run {
                     self.isProcessing = false
                     self.statusTitle = "Process stopped"

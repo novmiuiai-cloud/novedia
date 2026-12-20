@@ -16,6 +16,59 @@ enum EnhancementMode: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 }
 
+enum OutputVideoCodec: String, CaseIterable, Identifiable, Sendable {
+    case h264AntiLag = "h264"
+    case hevcMax = "hevc"
+
+    var id: String { rawValue }
+    static let storageKey = "novedia_output_video_codec"
+
+    static var saved: OutputVideoCodec {
+        if let raw = UserDefaults.standard.string(forKey: storageKey),
+           let parsed = OutputVideoCodec(rawValue: raw) {
+            return parsed
+        }
+        return .h264AntiLag
+    }
+
+    var title: String {
+        switch self {
+        case .h264AntiLag: return "H.264 Anti-Lag"
+        case .hevcMax: return "HEVC Max"
+        }
+    }
+
+    var shortLabel: String {
+        switch self {
+        case .h264AntiLag: return "H.264"
+        case .hevcMax: return "HEVC"
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .h264AntiLag:
+            return "Smooth TikTok playback • ~12 Mbps • 2s GOP (Recommended)"
+        case .hevcMax:
+            return "High-bitrate archive • ~24 Mbps • Max detail"
+        }
+    }
+
+    var avCodecType: AVVideoCodecType {
+        switch self {
+        case .h264AntiLag: return .h264
+        case .hevcMax: return .hevc
+        }
+    }
+
+    var targetCeilingBps: Int {
+        switch self {
+        case .h264AntiLag: return 12_000_000
+        case .hevcMax: return 24_000_000
+        }
+    }
+}
+
 struct VideoMetadata: Sendable {
     let fileName: String
     let fileSizeMB: Double
@@ -261,6 +314,52 @@ final class VideoEnhancer: @unchecked Sendable {
         return CIImage(cgImage: cgImg, options: [.colorSpace: NSNull()])
     }
 
+    private func alignToTarget(_ image: CIImage, width: Int, height: Int) -> CIImage {
+        let targetBounds = CGRect(x: 0, y: 0, width: width, height: height)
+        var aligned = image
+        if aligned.extent.origin.x != 0 || aligned.extent.origin.y != 0 {
+            aligned = aligned.transformed(by: CGAffineTransform(
+                translationX: -aligned.extent.origin.x,
+                y: -aligned.extent.origin.y
+            ))
+        }
+        let w = aligned.extent.width
+        let h = aligned.extent.height
+        if w > 0 && h > 0 && (abs(w - CGFloat(width)) > 0.5 || abs(h - CGFloat(height)) > 0.5) {
+            let sx = CGFloat(width) / w
+            let sy = CGFloat(height) / h
+            aligned = aligned.transformed(by: CGAffineTransform(scaleX: sx, y: sy))
+        }
+        return aligned.cropped(to: targetBounds)
+    }
+
+    private func applyPunchyHDGrade(to image: CIImage) -> CIImage {
+        var graded = image
+
+        let curve = CIFilter.toneCurve()
+        curve.inputImage = graded
+        curve.point0 = CGPoint(x: 0.0, y: 0.0)
+        curve.point1 = CGPoint(x: 0.24, y: 0.205)
+        curve.point2 = CGPoint(x: 0.50, y: 0.505)
+        curve.point3 = CGPoint(x: 0.76, y: 0.79)
+        curve.point4 = CGPoint(x: 1.0, y: 1.0)
+        if let out = curve.outputImage { graded = out }
+
+        let vibrance = CIFilter.vibrance()
+        vibrance.inputImage = graded
+        vibrance.amount = 0.34
+        if let out = vibrance.outputImage { graded = out }
+
+        let colorCtrl = CIFilter.colorControls()
+        colorCtrl.inputImage = graded
+        colorCtrl.saturation = 1.14
+        colorCtrl.contrast = 1.08
+        colorCtrl.brightness = -0.005
+        if let out = colorCtrl.outputImage { graded = out }
+
+        return graded
+    }
+
     private func applyDiagonalWatermark(
         to image: CIImage,
         watermark: CIImage,
@@ -363,6 +462,7 @@ final class VideoEnhancer: @unchecked Sendable {
         inputURL: URL,
         outputURL: URL,
         mode: EnhancementMode,
+        codec: OutputVideoCodec = .h264AntiLag,
         onProgress: @escaping @Sendable (Double, Int, Int) -> Void,
         onLog: @escaping @Sendable (String) -> Void
     ) async throws {
@@ -400,11 +500,11 @@ final class VideoEnhancer: @unchecked Sendable {
         let targetHeight = max(2, Int((displayHeight * scaleFactor).rounded()) / 2 * 2)
 
         let maxBudgetBps = Int((95.0 * 8.0 * 1024.0 * 1024.0) / durationSec)
-        let targetBitrate = min(24_000_000, max(4_000_000, maxBudgetBps))
-
+        let targetBitrate = min(codec.targetCeilingBps, max(4_000_000, maxBudgetBps))
+        let effectiveFPS = min(60.0, max(24.0, nominalFPS > 0 ? nominalFPS : 30.0))
+        let gopKeyFrameInterval = max(24, Int((effectiveFPS * 2.0).rounded()))
         let watermarkCI = makeWatermarkImage()
-
-        onLog("> Target: \(targetWidth)×\(targetHeight) • HEVC \(targetBitrate / 1_000_000) Mbps")
+        onLog("> Target: \(targetWidth)×\(targetHeight) • \(codec.shortLabel) \(targetBitrate / 1_000_000) Mbps • GOP 2s")
         if mode == .aiRepair {
             if hasCoreMLModel {
                 onLog("> Engine: CoreML Real-ESRGAN v3 [ANE OK]")
@@ -431,8 +531,17 @@ final class VideoEnhancer: @unchecked Sendable {
         readerVideoOutput.alwaysCopiesSampleData = false
         reader.add(readerVideoOutput)
 
+        var compressionProps: [String: Any] = [
+            AVVideoAverageBitRateKey: targetBitrate,
+            AVVideoMaxKeyFrameIntervalKey: gopKeyFrameInterval,
+            AVVideoMaxKeyFrameIntervalDurationKey: 2.0
+        ]
+        if codec == .h264AntiLag {
+            compressionProps[AVVideoProfileLevelKey] = AVVideoProfileLevelH264HighAutoLevel
+            compressionProps[AVVideoAllowFrameReorderingKey] = true
+        }
         let writerVideoSettings: [String: Any] = [
-            AVVideoCodecKey: AVVideoCodecType.hevc,
+            AVVideoCodecKey: codec.avCodecType,
             AVVideoWidthKey: targetWidth,
             AVVideoHeightKey: targetHeight,
             AVVideoColorPropertiesKey: [
@@ -440,9 +549,7 @@ final class VideoEnhancer: @unchecked Sendable {
                 AVVideoTransferFunctionKey: AVVideoTransferFunction_ITU_R_709_2,
                 AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_709_2
             ],
-            AVVideoCompressionPropertiesKey: [
-                AVVideoAverageBitRateKey: targetBitrate
-            ]
+            AVVideoCompressionPropertiesKey: compressionProps
         ]
         let writerVideoInput = AVAssetWriterInput(mediaType: .video, outputSettings: writerVideoSettings)
         writerVideoInput.transform = .identity
@@ -548,7 +655,6 @@ final class VideoEnhancer: @unchecked Sendable {
 
                         if mode == .aiRepair {
                             if let aiOut = self.runSmartTiledAI(on: ciImage, targetWidth: targetWidth, targetHeight: targetHeight) {
-                                let targetBounds = CGRect(x: 0, y: 0, width: targetWidth, height: targetHeight)
                                 var baseImg = ciImage
                                 if needsScale {
                                     let lanczos = CIFilter.lanczosScaleTransform()
@@ -557,37 +663,32 @@ final class VideoEnhancer: @unchecked Sendable {
                                     lanczos.aspectRatio = 1.0
                                     if let out = lanczos.outputImage { baseImg = out }
                                 }
-                                baseImg = baseImg.cropped(to: targetBounds)
-                                let aiCropped = aiOut.cropped(to: targetBounds)
+                                baseImg = self.alignToTarget(baseImg, width: targetWidth, height: targetHeight)
+                                let aiAligned = self.alignToTarget(aiOut, width: targetWidth, height: targetHeight)
 
                                 let lumaBlend = CIFilter.luminosityBlendMode()
-                                lumaBlend.inputImage = aiCropped
+                                lumaBlend.inputImage = aiAligned
                                 lumaBlend.backgroundImage = baseImg
-                                var colorLockedAI = lumaBlend.outputImage ?? baseImg
-
-                                let colorCtrl = CIFilter.colorControls()
-                                colorCtrl.inputImage = colorLockedAI
-                                colorCtrl.saturation = 1.03
-                                colorCtrl.contrast = 1.04
-                                colorCtrl.brightness = 0.0
-                                if let out = colorCtrl.outputImage { colorLockedAI = out }
+                                let colorLockedAI = lumaBlend.outputImage ?? aiAligned
 
                                 let blend = CIFilter.dissolveTransition()
                                 blend.inputImage = baseImg
                                 blend.targetImage = colorLockedAI
-                                blend.time = 0.58
+                                blend.time = 0.72
                                 ciImage = blend.outputImage ?? colorLockedAI
 
-                                let aiSharpen = CIFilter.sharpenLuminance()
-                                aiSharpen.inputImage = ciImage
-                                aiSharpen.sharpness = 0.25
-                                aiSharpen.radius = 1.0
-                                if let out = aiSharpen.outputImage { ciImage = out }
+                                let microCrisp = CIFilter.unsharpMask()
+                                microCrisp.inputImage = ciImage
+                                microCrisp.radius = 0.55
+                                microCrisp.intensity = 0.18
+                                if let out = microCrisp.outputImage { ciImage = out }
+
+                                ciImage = self.applyPunchyHDGrade(to: ciImage)
                             } else {
                                 let denoise = CIFilter.noiseReduction()
                                 denoise.inputImage = ciImage
-                                denoise.noiseLevel = 0.018
-                                denoise.sharpness = 0.40
+                                denoise.noiseLevel = 0.016
+                                denoise.sharpness = 0.25
                                 if let out = denoise.outputImage { ciImage = out }
 
                                 if needsScale {
@@ -598,17 +699,19 @@ final class VideoEnhancer: @unchecked Sendable {
                                     if let out = lanczos.outputImage { ciImage = out }
                                 }
 
-                                let fineSharpen = CIFilter.sharpenLuminance()
-                                fineSharpen.inputImage = ciImage
-                                fineSharpen.sharpness = 0.60
-                                fineSharpen.radius = 1.4
-                                if let out = fineSharpen.outputImage { ciImage = out }
+                                let unsharp = CIFilter.unsharpMask()
+                                unsharp.inputImage = ciImage
+                                unsharp.radius = 0.85
+                                unsharp.intensity = 0.44
+                                if let out = unsharp.outputImage { ciImage = out }
+
+                                ciImage = self.applyPunchyHDGrade(to: ciImage)
                             }
                         } else {
                             let denoise = CIFilter.noiseReduction()
                             denoise.inputImage = ciImage
-                            denoise.noiseLevel = 0.012
-                            denoise.sharpness = 0.30
+                            denoise.noiseLevel = 0.015
+                            denoise.sharpness = 0.25
                             if let out = denoise.outputImage { ciImage = out }
 
                             if needsScale {
@@ -619,11 +722,13 @@ final class VideoEnhancer: @unchecked Sendable {
                                 if let out = lanczos.outputImage { ciImage = out }
                             }
 
-                            let sharpen = CIFilter.sharpenLuminance()
-                            sharpen.inputImage = ciImage
-                            sharpen.sharpness = 0.48
-                            sharpen.radius = 1.25
-                            if let out = sharpen.outputImage { ciImage = out }
+                            let unsharp = CIFilter.unsharpMask()
+                            unsharp.inputImage = ciImage
+                            unsharp.radius = 0.85
+                            unsharp.intensity = 0.42
+                            if let out = unsharp.outputImage { ciImage = out }
+
+                            ciImage = self.applyPunchyHDGrade(to: ciImage)
                         }
 
                         if let watermarkCI {
