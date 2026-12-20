@@ -19,6 +19,56 @@ struct MovieFile: Transferable {
     }
 }
 
+enum ActiveSheet: Identifiable {
+    case importFile
+    case exportFile(URL)
+    var id: String {
+        switch self {
+        case .importFile: return "import"
+        case .exportFile(let url): return "export-\(url.lastPathComponent)"
+        }
+    }
+}
+
+struct DocumentImportPicker: UIViewControllerRepresentable {
+    let onPick: (Result<URL, Error>?) -> Void
+    func makeCoordinator() -> Coordinator { Coordinator(onPick: onPick) }
+
+    func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
+        let types: [UTType] = [.movie, .video, .mpeg4Movie, .quickTimeMovie, .audiovisualContent, .data]
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: types, asCopy: true)
+        picker.allowsMultipleSelection = false
+        picker.shouldShowFileExtensions = true
+        picker.delegate = context.coordinator
+        return picker
+    }
+
+    func updateUIViewController(_ uiViewController: UIDocumentPickerViewController, context: Context) {}
+
+    final class Coordinator: NSObject, UIDocumentPickerDelegate {
+        let onPick: (Result<URL, Error>?) -> Void
+        init(onPick: @escaping (Result<URL, Error>?) -> Void) { self.onPick = onPick }
+
+        func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+            guard let picked = urls.first else { onPick(nil); return }
+            let accessed = picked.startAccessingSecurityScopedResource()
+            defer { if accessed { picked.stopAccessingSecurityScopedResource() } }
+            let ext = picked.pathExtension.isEmpty ? "mp4" : picked.pathExtension
+            let copyURL = FileManager.default.temporaryDirectory
+                .appendingPathComponent("novedia_in_\(UUID().uuidString).\(ext)")
+            do {
+                try? FileManager.default.removeItem(at: copyURL)
+                try FileManager.default.copyItem(at: picked, to: copyURL)
+                onPick(.success(copyURL))
+            } catch {
+                onPick(.failure(error))
+            }
+        }
+
+        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) { onPick(nil) }
+    }
+}
+
 struct DocumentExportPicker: UIViewControllerRepresentable {
     let url: URL
     let onComplete: (Bool) -> Void
@@ -55,8 +105,7 @@ struct ContentView: View {
 
 private struct EnhanceHomeView: View {
     @State private var selectedItem: PhotosPickerItem?
-    @State private var showFileImporter = false
-    @State private var showFileExporter = false
+    @State private var activeSheet: ActiveSheet?
     @State private var inputURL: URL?
     @State private var outputURL: URL?
     @State private var outputIsOQM = false
@@ -122,7 +171,7 @@ private struct EnhanceHomeView: View {
                     }
                     .disabled(isProcessing)
 
-                    Button { showFileImporter = true } label: {
+                    Button { activeSheet = .importFile } label: {
                         Label("Files", systemImage: "folder.fill")
                             .font(.subheadline.weight(.semibold))
                             .frame(maxWidth: .infinity).padding(.vertical, 13)
@@ -135,11 +184,7 @@ private struct EnhanceHomeView: View {
                     guard let newItem else { return }
                     loadFromPhotos(newItem)
                 }
-                .fileImporter(
-                    isPresented: $showFileImporter,
-                    allowedContentTypes: [.movie, .mpeg4Movie, .quickTimeMovie],
-                    allowsMultipleSelection: false
-                ) { handleFileImport($0) }
+
 
                 if isProcessing {
                     VStack(spacing: 10) {
@@ -178,7 +223,7 @@ private struct EnhanceHomeView: View {
                     if let outputURL {
                         if outputIsOQM {
                             VStack(spacing: 6) {
-                                Button { showFileExporter = true } label: {
+                                Button { activeSheet = .exportFile(outputURL) } label: {
                                     Label("Simpan ke Files (Aman OQM)", systemImage: "folder.badge.plus")
                                         .font(.headline).frame(maxWidth: .infinity).padding(.vertical, 14)
                                         .background(Color.teal).foregroundStyle(.black)
@@ -196,7 +241,7 @@ private struct EnhanceHomeView: View {
                                         .background(Color.blue).foregroundStyle(.white)
                                         .clipShape(RoundedRectangle(cornerRadius: 14))
                                 }
-                                Button { showFileExporter = true } label: {
+                                Button { activeSheet = .exportFile(outputURL) } label: {
                                     Label("Simpan Files", systemImage: "folder.badge.plus")
                                         .font(.subheadline.weight(.semibold))
                                         .frame(maxWidth: .infinity).padding(.vertical, 13)
@@ -236,10 +281,13 @@ private struct EnhanceHomeView: View {
             }
             .padding()
             .navigationBarTitleDisplayMode(.inline)
-            .sheet(isPresented: $showFileExporter) {
-                if let outputURL {
-                    DocumentExportPicker(url: outputURL) { saved in
-                        showFileExporter = false
+            .sheet(item: $activeSheet) { sheet in
+                switch sheet {
+                case .importFile:
+                    DocumentImportPicker { handleImportedCopy($0) }
+                case .exportFile(let url):
+                    DocumentExportPicker(url: url) { saved in
+                        activeSheet = nil
                         appendLog(saved ? "> Tersimpan ke Files iOS [OK]" : "> Simpan ke Files dibatalkan.")
                     }
                 }
@@ -279,48 +327,45 @@ private struct EnhanceHomeView: View {
         }
     }
 
-    private func handleFileImport(_ result: Result<[URL], Error>) {
+    private func handleImportedCopy(_ result: Result<URL, Error>?) {
+        activeSheet = nil
+        guard let result else {
+            appendLog("> Pilih file dari Files dibatalkan.")
+            return
+        }
         switch result {
-        case .success(let urls):
-            guard let picked = urls.first else { return }
+        case .success(let copyURL):
             let oldIn = inputURL, oldOut = outputURL
             outputURL = nil; outputIsOQM = false; progress = 0
-            statusTitle = "Menyalin dari Files..."
+            statusTitle = "Memindai video..."
             appendLog("> Memuat file dari Files iOS...")
             Task {
-                let accessed = picked.startAccessingSecurityScopedResource()
-                defer { if accessed { picked.stopAccessingSecurityScopedResource() } }
-                let ext = picked.pathExtension.isEmpty ? "mp4" : picked.pathExtension
-                let copyURL = FileManager.default.temporaryDirectory.appendingPathComponent("novedia_in_\(UUID().uuidString).\(ext)")
-                do {
-                    try? FileManager.default.removeItem(at: copyURL)
-                    try FileManager.default.copyItem(at: picked, to: copyURL)
-                    if let oldIn { try? FileManager.default.removeItem(at: oldIn) }
-                    if let oldOut { try? FileManager.default.removeItem(at: oldOut) }
-                    await inspectAndSetInput(copyURL)
-                } catch {
-                    await MainActor.run {
-                        statusTitle = "Gagal menyalin dari Files"
-                        appendLog("> ERROR: \(error.localizedDescription)")
-                    }
-                }
+                if let oldIn { try? FileManager.default.removeItem(at: oldIn) }
+                if let oldOut { try? FileManager.default.removeItem(at: oldOut) }
+                await inspectAndSetInput(copyURL)
             }
         case .failure(let error):
+            statusTitle = "Gagal memuat dari Files"
             appendLog("> ERROR: \(error.localizedDescription)")
         }
     }
 
     private func inspectAndSetInput(_ url: URL) async {
-        let meta = try? await enhancer.inspectVideo(url: url)
-        await MainActor.run {
-            inputURL = url
-            statusTitle = "Video siap dioptimalkan"
-            if let meta {
+        do {
+            let meta = try await enhancer.inspectVideo(url: url)
+            await MainActor.run {
+                inputURL = url
+                statusTitle = "Video siap dioptimalkan"
                 let mins = Int(meta.durationSec) / 60, secs = Int(meta.durationSec) % 60
                 appendLog(String(format: "> File: %@ (%.1f MB)", meta.fileName, meta.fileSizeMB))
                 appendLog("> Scan: \(meta.width)×\(meta.height) • \(mins)m\(String(format: "%02d", secs))s • READY")
-            } else {
-                appendLog("> Video siap diproses [OK]")
+            }
+        } catch {
+            try? FileManager.default.removeItem(at: url)
+            await MainActor.run {
+                inputURL = nil
+                statusTitle = "File tidak valid"
+                appendLog("> ERROR: \(error.localizedDescription)")
             }
         }
     }
