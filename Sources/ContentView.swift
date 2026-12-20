@@ -18,6 +18,23 @@ struct MovieFile: Transferable {
 }
 
 struct ContentView: View {
+    var body: some View {
+        TabView {
+            EnhanceHomeView()
+                .tabItem {
+                    Label("Enhance", systemImage: "sparkles.tv.fill")
+                }
+
+            SettingsView()
+                .tabItem {
+                    Label("Pengaturan", systemImage: "gearshape.fill")
+                }
+        }
+        .tint(.cyan)
+    }
+}
+
+private struct EnhanceHomeView: View {
     @State private var selectedItem: PhotosPickerItem?
     @State private var inputURL: URL?
     @State private var outputURL: URL?
@@ -37,11 +54,11 @@ struct ContentView: View {
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 16) {
+            VStack(spacing: 14) {
                 // Header
                 VStack(spacing: 6) {
                     Image(systemName: "sparkles.tv.fill")
-                        .font(.system(size: 44))
+                        .font(.system(size: 40))
                         .foregroundStyle(.cyan)
                     Text("NOVEDIA")
                         .font(.title.bold())
@@ -50,7 +67,7 @@ struct ContentView: View {
                         .tracking(1.5)
                         .foregroundStyle(.secondary)
                 }
-                .padding(.top, 8)
+                .padding(.top, 4)
 
                 // Picker Mode
                 Picker("Mode", selection: $selectedMode) {
@@ -110,7 +127,7 @@ struct ContentView: View {
                 if isProcessing {
                     VStack(spacing: 10) {
                         Text("\(Int(progress * 100))%")
-                            .font(.system(size: 48, weight: .heavy, design: .rounded))
+                            .font(.system(size: 46, weight: .heavy, design: .rounded))
                             .foregroundStyle(.green)
                             .monospacedDigit()
 
