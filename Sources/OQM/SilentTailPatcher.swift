@@ -65,7 +65,7 @@ enum SilentTailPatcher {
         guard dref.count >= 8, try MP4Binary.readU32(dref, at: 0) == 0 else { throw OQMError.invalidFile("dref tidak valid.") }
         let refs = try MP4Binary.parseStrict(Data(dref[dref.startIndex.advanced(by: 8)...]))
         guard UInt32(refs.count) == (try MP4Binary.readU32(dref, at: 4)), !refs.isEmpty,
-              try refs.allSatisfy({ $0.type == "url " && (try MP4Binary.readU32($0.payload, at: 0)) == 1 }) else {
+              try refs.allSatisfy({ ref in if ref.type != "url " { return false }; return (try MP4Binary.readU32(ref.payload, at: 0)) == 1 }) else {
             throw OQMError.invalidFile("Referensi media eksternal tidak didukung.")
         }
 
@@ -90,14 +90,15 @@ enum SilentTailPatcher {
         let stsc = try need(stbl, "stsc")
         let runs = try tableCount(stsc, stride: 12)
         if stbl.find("stco") != nil && stbl.find("co64") != nil { throw OQMError.unsupportedAudio("Duplikasi stco/co64.") }
-        let offsetsBox = stbl.find("stco") ?? (try need(stbl, "co64"))
+        let offsetsBox = try stbl.find("stco") ?? need(stbl, "co64")
         let oldWidth = offsetsBox.type == "co64" ? 8 : 4
         let chunks = try tableCount(offsetsBox, stride: oldWidth)
         func firstChunk(_ i: Int) throws -> UInt32 { try MP4Binary.readU32(stsc.payload, at: 8 + 12 * i) }
         guard runs > 0, chunks > 0, try firstChunk(0) == 1 else { throw OQMError.unsupportedAudio("Chunk audio tidak valid.") }
         for i in 0..<runs {
             let fc = try firstChunk(i)
-            guard fc <= UInt32(chunks), i == 0 || fc > (try firstChunk(i - 1)),
+            if i > 0 { guard fc > (try firstChunk(i - 1)) else { throw OQMError.unsupportedAudio("Mapping stsc audio tidak valid.") } }
+            guard fc <= UInt32(chunks),
                   try MP4Binary.readU32(stsc.payload, at: 12 + 12 * i) > 0,
                   try MP4Binary.readU32(stsc.payload, at: 16 + 12 * i) == 1 else {
                 throw OQMError.unsupportedAudio("Mapping stsc audio tidak valid.")
@@ -106,7 +107,7 @@ enum SilentTailPatcher {
 
         var run = 0, sampled = 0
         for i in 0..<chunks {
-            if run + 1 < runs && (try firstChunk(run + 1)) == UInt32(i + 1) { run += 1 }
+            if run + 1 < runs, (try firstChunk(run + 1)) == UInt32(i + 1) { run += 1 }
             let n = Int(try MP4Binary.readU32(stsc.payload, at: 12 + 12 * run))
             guard sampled + n <= samples else { throw OQMError.unsupportedAudio("Total sampel melebihi stsz.") }
             var bytes: UInt64 = 0
@@ -266,7 +267,7 @@ enum SilentTailPatcher {
                 var cov = 0; for g in 0..<groups { cov += Int(try MP4Binary.readU32(p, at: h + 4 + g * 8)) }
                 guard cov <= samples else { throw OQMError.unsupportedAudio("Cakupan sbgp berlebih.") }
                 let extra = UInt32(samples - cov + tailFrames)
-                if groups > 0 && (try MP4Binary.readU32(p, at: p.count - 4)) == 0 {
+                if groups > 0, (try MP4Binary.readU32(p, at: p.count - 4)) == 0 {
                     let prev = try MP4Binary.readU32(p, at: p.count - 8)
                     try MP4Binary.writeInt(&p, at: p.count - 8, width: 4, value: UInt64(prev) + UInt64(extra))
                     item.payload = p
