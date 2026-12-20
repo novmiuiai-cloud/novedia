@@ -29,7 +29,7 @@ struct ContentView: View {
     @State private var statusTitle = "Siap memproses video"
     @State private var logs: [String] = [
         "> Novedia Engine v4.2 • ANE + HEVC",
-        "> Mode: GPU Metal + AI Detail + Watermark Native",
+        "> Mode: GPU Metal + AI Detail Restoration",
         "> Limit: 1080p • < 100 MB • Audio Sync",
         "> Menunggu video dari galeri..."
     ]
@@ -210,11 +210,11 @@ struct ContentView: View {
     }
 
     private func lineColor(for line: String) -> Color {
-        if line.contains("[OK]") || line.contains("[ANE OK]") || line.contains("[SYNC]") || line.contains("[LOCKED]") || line.contains("READY") {
+        if line.contains("[OK]") || line.contains("[ANE OK]") || line.contains("[SYNC]") || line.contains("READY") {
             return .green
         } else if line.contains("ERROR") || line.contains("Gagal") {
             return .red
-        } else if line.contains("Engine:") || line.contains("Target:") || line.contains("Watermark:") {
+        } else if line.contains("Engine:") || line.contains("Target:") {
             return .cyan
         }
         return Color.white.opacity(0.85)

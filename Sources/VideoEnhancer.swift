@@ -313,7 +313,6 @@ final class VideoEnhancer: @unchecked Sendable {
         } else {
             onLog("> Engine: Fast GPU Metal [OK]")
         }
-        onLog("> Watermark: \"novedia\" 10px white 35% • diagonal [LOCKED]")
         onLog("> Audio: \(audioTrack != nil ? "AAC 192kbps Stereo [SYNC]" : "No Audio")")
         onLog("> Memulai render \(estTotalFrames) frame...")
 
