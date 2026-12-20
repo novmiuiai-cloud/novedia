@@ -22,10 +22,13 @@ struct MovieFile: Transferable {
 enum ActiveSheet: Identifiable {
     case importFile
     case exportFile(URL)
+    case uploadTikTok(URL)
+
     var id: String {
         switch self {
         case .importFile: return "import"
         case .exportFile(let url): return "export-\(url.lastPathComponent)"
+        case .uploadTikTok(let url): return "upload-\(url.lastPathComponent)"
         }
     }
 }
@@ -72,7 +75,6 @@ struct DocumentImportPicker: UIViewControllerRepresentable {
 struct DocumentExportPicker: UIViewControllerRepresentable {
     let url: URL
     let onComplete: (Bool) -> Void
-
     func makeCoordinator() -> Coordinator { Coordinator(onComplete: onComplete) }
 
     func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
@@ -92,11 +94,13 @@ struct DocumentExportPicker: UIViewControllerRepresentable {
 }
 
 struct ContentView: View {
+    @StateObject private var zernio = ZernioStore()
+
     var body: some View {
         TabView {
-            EnhanceHomeView()
+            EnhanceHomeView(zernio: zernio)
                 .tabItem { Label("Enhance", systemImage: "sparkles.tv.fill") }
-            SettingsView()
+            SettingsView(zernio: zernio)
                 .tabItem { Label("Pengaturan", systemImage: "gearshape.fill") }
         }
         .tint(.cyan)
@@ -104,6 +108,7 @@ struct ContentView: View {
 }
 
 private struct EnhanceHomeView: View {
+    @ObservedObject var zernio: ZernioStore
     @State private var selectedItem: PhotosPickerItem?
     @State private var activeSheet: ActiveSheet?
     @State private var inputURL: URL?
@@ -112,17 +117,21 @@ private struct EnhanceHomeView: View {
     @State private var selectedMode: EnhancementMode = .aiRepair
     @State private var enableOQM = true
     @State private var isProcessing = false
+    @State private var isUploading = false
     @State private var progress: Double = 0
     @State private var currentFrame = 0
     @State private var totalFrames = 0
     @State private var statusTitle = "Siap memproses video"
     @State private var logs: [String] = [
-        "> Novedia Engine v4.3 • ANE + HEVC + OQM",
-        "> Mode: GPU Metal + AI Detail + Silent-Tail",
+        "> Novedia Engine v4.4 • ANE + HEVC + OQM",
+        "> Direct Upload: Zernio API (BYOK Keychain)",
         "> Limit: 1080p • < 100 MB • Audio Sync",
         "> Menunggu video dari Galeri atau Files..."
     ]
     @State private var enhancer = VideoEnhancer()
+
+    private var isBusy: Bool { isProcessing || isUploading }
+    private var canDirectUpload: Bool { zernio.hasAPIKey && zernio.selectedAccount != nil }
 
     var body: some View {
         NavigationStack {
@@ -144,8 +153,8 @@ private struct EnhanceHomeView: View {
                                 endPoint: .trailing
                             )
                         )
-                    Text("NOVEDIA ENGINE V4.3 • OQM")
-                        .font(.caption2.monospaced()).tracking(1.5).foregroundStyle(.secondary)
+                    Text("NOVEDIA ENGINE V4.4 • OQM + ZERNIO")
+                        .font(.caption2.monospaced()).tracking(1.4).foregroundStyle(.secondary)
                 }
                 .padding(.top, 4)
 
@@ -153,7 +162,7 @@ private struct EnhanceHomeView: View {
                     ForEach(EnhancementMode.allCases) { mode in Text(mode.rawValue).tag(mode) }
                 }
                 .pickerStyle(.segmented)
-                .disabled(isProcessing)
+                .disabled(isBusy)
 
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
@@ -164,7 +173,7 @@ private struct EnhanceHomeView: View {
                                 .padding(.horizontal, 6).padding(.vertical, 2)
                                 .background(Color.teal.opacity(0.22)).foregroundStyle(.teal).clipShape(Capsule())
                         }
-                        Text("Patch biner anti-kompresi • simpan lewat Files")
+                        Text("Patch biner anti-kompresi • langsung Zernio / Files")
                             .font(.caption2).foregroundStyle(.secondary)
                     }
                     Spacer()
@@ -173,7 +182,7 @@ private struct EnhanceHomeView: View {
                 .padding(.horizontal, 14).padding(.vertical, 10)
                 .background(Color.white.opacity(0.05))
                 .clipShape(RoundedRectangle(cornerRadius: 12))
-                .disabled(isProcessing)
+                .disabled(isBusy)
 
                 HStack(spacing: 10) {
                     PhotosPicker(selection: $selectedItem, matching: .videos) {
@@ -183,7 +192,7 @@ private struct EnhanceHomeView: View {
                             .background(Color.cyan.opacity(0.16)).foregroundStyle(.cyan)
                             .clipShape(RoundedRectangle(cornerRadius: 14))
                     }
-                    .disabled(isProcessing)
+                    .disabled(isBusy)
 
                     Button { activeSheet = .importFile } label: {
                         Label("Files", systemImage: "folder.fill")
@@ -192,29 +201,35 @@ private struct EnhanceHomeView: View {
                             .background(Color.indigo.opacity(0.22)).foregroundStyle(.indigo)
                             .clipShape(RoundedRectangle(cornerRadius: 14))
                     }
-                    .disabled(isProcessing)
+                    .disabled(isBusy)
                 }
                 .onChange(of: selectedItem) { newItem in
                     guard let newItem else { return }
                     loadFromPhotos(newItem)
                 }
 
-
-                if isProcessing {
+                if isBusy {
                     VStack(spacing: 10) {
                         Text("\(Int(progress * 100))%")
                             .font(.system(size: 44, weight: .heavy, design: .rounded))
-                            .foregroundStyle(.green).monospacedDigit()
+                            .foregroundStyle(isUploading ? .pink : .green).monospacedDigit()
                         Text(statusTitle).font(.subheadline).foregroundStyle(.secondary)
-                        ProgressView(value: progress).tint(.green)
+                        ProgressView(value: progress).tint(isUploading ? .pink : .green)
                             .scaleEffect(x: 1, y: 1.8, anchor: .center).padding(.vertical, 4)
-                        Text(selectedMode == .aiRepair ? "AI REPAIR ENGINE • FRAME \(currentFrame)/\(totalFrames)" : "GPU METAL ENGINE • FRAME \(currentFrame)/\(totalFrames)")
-                            .font(.caption2.monospaced()).tracking(1.2).foregroundStyle(.secondary)
-                        Button("Batalkan", role: .destructive) {
-                            enhancer.cancel()
-                            appendLog("> Membatalkan proses...")
+                        Text(
+                            isUploading
+                                ? "ZERNIO DIRECT STREAM • \(zernio.selectedAccount?.handleLabel ?? "TikTok")"
+                                : (selectedMode == .aiRepair ? "AI REPAIR ENGINE • FRAME \(currentFrame)/\(totalFrames)" : "GPU METAL ENGINE • FRAME \(currentFrame)/\(totalFrames)")
+                        )
+                        .font(.caption2.monospaced()).tracking(1.2).foregroundStyle(.secondary)
+
+                        if isProcessing {
+                            Button("Batalkan", role: .destructive) {
+                                enhancer.cancel()
+                                appendLog("> Membatalkan proses...")
+                            }
+                            .buttonStyle(.bordered).padding(.top, 2)
                         }
-                        .buttonStyle(.bordered).padding(.top, 2)
                     }
                     .padding().frame(maxWidth: .infinity)
                     .background(Color.white.opacity(0.05))
@@ -237,30 +252,60 @@ private struct EnhanceHomeView: View {
                     if let outputURL {
                         if outputIsOQM {
                             VStack(spacing: 6) {
-                                Button { activeSheet = .exportFile(outputURL) } label: {
-                                    Label("Simpan ke Files (Aman OQM)", systemImage: "folder.badge.plus")
-                                        .font(.headline).frame(maxWidth: .infinity).padding(.vertical, 14)
-                                        .background(Color.teal).foregroundStyle(.black)
-                                        .clipShape(RoundedRectangle(cornerRadius: 14))
+                                if canDirectUpload {
+                                    HStack(spacing: 10) {
+                                        Button { activeSheet = .uploadTikTok(outputURL) } label: {
+                                            Label("Upload TikTok", systemImage: "paperplane.fill")
+                                                .font(.subheadline.weight(.bold))
+                                                .frame(maxWidth: .infinity).padding(.vertical, 14)
+                                                .background(Color.pink).foregroundStyle(.white)
+                                                .clipShape(RoundedRectangle(cornerRadius: 14))
+                                        }
+                                        Button { activeSheet = .exportFile(outputURL) } label: {
+                                            Label("Simpan Files", systemImage: "folder.badge.plus")
+                                                .font(.subheadline.weight(.semibold))
+                                                .frame(maxWidth: .infinity).padding(.vertical, 14)
+                                                .background(Color.teal).foregroundStyle(.black)
+                                                .clipShape(RoundedRectangle(cornerRadius: 14))
+                                        }
+                                    }
+                                    Text("Akun aktif: \(zernio.selectedAccount?.handleLabel ?? "-") • Kirim langsung dari tmp (anti durasi 0:00).")
+                                        .font(.caption2).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                                } else {
+                                    Button { activeSheet = .exportFile(outputURL) } label: {
+                                        Label("Simpan ke Files (Aman OQM)", systemImage: "folder.badge.plus")
+                                            .font(.headline).frame(maxWidth: .infinity).padding(.vertical, 14)
+                                            .background(Color.teal).foregroundStyle(.black)
+                                            .clipShape(RoundedRectangle(cornerRadius: 14))
+                                    }
+                                    Text("Isi API Key Zernio di tab Pengaturan untuk mengaktifkan Direct Upload TikTok.")
+                                        .font(.caption2).foregroundStyle(.secondary).multilineTextAlignment(.center)
                                 }
-                                Text("Simpan lewat Files agar header OQM utuh (anti durasi 0:00 di Galeri iOS).")
-                                    .font(.caption2).foregroundStyle(.secondary).multilineTextAlignment(.center)
                             }
                         } else {
-                            HStack(spacing: 10) {
+                            HStack(spacing: 8) {
                                 Button { saveToPhotos(url: outputURL) } label: {
-                                    Label("Simpan Galeri", systemImage: "square.and.arrow.down")
+                                    Label("Galeri", systemImage: "square.and.arrow.down")
                                         .font(.subheadline.weight(.semibold))
                                         .frame(maxWidth: .infinity).padding(.vertical, 13)
                                         .background(Color.blue).foregroundStyle(.white)
                                         .clipShape(RoundedRectangle(cornerRadius: 14))
                                 }
                                 Button { activeSheet = .exportFile(outputURL) } label: {
-                                    Label("Simpan Files", systemImage: "folder.badge.plus")
+                                    Label("Files", systemImage: "folder.badge.plus")
                                         .font(.subheadline.weight(.semibold))
                                         .frame(maxWidth: .infinity).padding(.vertical, 13)
                                         .background(Color.teal.opacity(0.22)).foregroundStyle(.teal)
                                         .clipShape(RoundedRectangle(cornerRadius: 14))
+                                }
+                                if canDirectUpload {
+                                    Button { activeSheet = .uploadTikTok(outputURL) } label: {
+                                        Label("TikTok", systemImage: "paperplane.fill")
+                                            .font(.subheadline.weight(.semibold))
+                                            .frame(maxWidth: .infinity).padding(.vertical, 13)
+                                            .background(Color.pink).foregroundStyle(.white)
+                                            .clipShape(RoundedRectangle(cornerRadius: 14))
+                                    }
                                 }
                             }
                         }
@@ -304,16 +349,28 @@ private struct EnhanceHomeView: View {
                         activeSheet = nil
                         appendLog(saved ? "> Tersimpan ke Files iOS [OK]" : "> Simpan ke Files dibatalkan.")
                     }
+                case .uploadTikTok(let url):
+                    TikTokUploadSheet(zernio: zernio, fileURL: url) { caption, privacy, comment, duet, stitch in
+                        activeSheet = nil
+                        startZernioUpload(
+                            fileURL: url,
+                            caption: caption,
+                            privacy: privacy,
+                            allowComment: comment,
+                            allowDuet: duet,
+                            allowStitch: stitch
+                        )
+                    }
                 }
             }
         }
     }
 
     private func lineColor(for line: String) -> Color {
-        if line.contains("[OK]") || line.contains("[ANE OK]") || line.contains("[SYNC]") || line.contains("[OQM OK]") || line.contains("READY") { return .green }
+        if line.contains("[OK]") || line.contains("[ANE OK]") || line.contains("[SYNC]") || line.contains("[OQM OK]") || line.contains("[UPLOAD OK]") || line.contains("READY") { return .green }
         if line.contains("ERROR") || line.contains("Gagal") { return .red }
         if line.contains("WARN") { return .yellow }
-        if line.contains("Engine:") || line.contains("Target:") || line.contains("OQM:") { return .cyan }
+        if line.contains("Engine:") || line.contains("Target:") || line.contains("OQM:") || line.contains("Zernio:") { return .cyan }
         return Color.white.opacity(0.85)
     }
 
@@ -343,10 +400,7 @@ private struct EnhanceHomeView: View {
 
     private func handleImportedCopy(_ result: Result<URL, Error>?) {
         activeSheet = nil
-        guard let result else {
-            appendLog("> Pilih file dari Files dibatalkan.")
-            return
-        }
+        guard let result else { appendLog("> Pilih file dari Files dibatalkan."); return }
         switch result {
         case .success(let copyURL):
             let oldIn = inputURL, oldOut = outputURL
@@ -435,7 +489,7 @@ private struct EnhanceHomeView: View {
                             self.outputIsOQM = true
                             self.progress = 1.0
                             self.isProcessing = false
-                            self.statusTitle = "Selesai! Simpan lewat Files agar OQM utuh."
+                            self.statusTitle = "Selesai! Siap Upload TikTok atau Simpan Files."
                             self.appendLog(String(format: "> OQM: +%d frame hening (~%.2fs) • %.1f MB [OQM OK]", report.tailFrames, report.tailDurationSec, report.outputSizeMB))
                         }
                     } catch {
@@ -470,6 +524,67 @@ private struct EnhanceHomeView: View {
         }
     }
 
+    private func startZernioUpload(
+        fileURL: URL,
+        caption: String,
+        privacy: ZernioTikTokPrivacy,
+        allowComment: Bool,
+        allowDuet: Bool,
+        allowStitch: Bool
+    ) {
+        guard let account = zernio.selectedAccount else {
+            appendLog("> ERROR: Belum ada akun TikTok aktif di Pengaturan.")
+            return
+        }
+        let apiKey = zernio.apiKey
+        isUploading = true
+        progress = 0.02
+        statusTitle = "Mengunggah ke TikTok via Zernio..."
+        appendLog("> --------------------------------")
+        appendLog("> Zernio: Target \(account.handleLabel) (\(privacy.rawValue))")
+        UIApplication.shared.isIdleTimerDisabled = true
+
+        Task {
+            defer {
+                Task { @MainActor in
+                    UIApplication.shared.isIdleTimerDisabled = false
+                    self.isUploading = false
+                }
+            }
+            do {
+                let res = try await ZernioUploader.uploadVideoToTikTok(
+                    fileURL: fileURL,
+                    apiKey: apiKey,
+                    account: account,
+                    caption: caption,
+                    privacy: privacy,
+                    allowComment: allowComment,
+                    allowDuet: allowDuet,
+                    allowStitch: allowStitch,
+                    onProgress: { p in
+                        Task { @MainActor in self.progress = p }
+                    },
+                    onLog: { msg in
+                        Task { @MainActor in self.appendLog(msg) }
+                    }
+                )
+                await MainActor.run {
+                    self.progress = 1.0
+                    self.statusTitle = "Terkirim ke TikTok (\(res.status))!"
+                    self.appendLog("> Zernio: Post ID \(res.postID) • Status: \(res.status) [UPLOAD OK]")
+                    if let url = res.postURL, !url.isEmpty {
+                        self.appendLog("> URL: \(url)")
+                    }
+                }
+            } catch {
+                await MainActor.run {
+                    self.statusTitle = "Upload TikTok gagal"
+                    self.appendLog("> ERROR: \(error.localizedDescription)")
+                }
+            }
+        }
+    }
+
     private func saveToPhotos(url: URL) {
         appendLog("> Menyimpan ke Galeri Photos...")
         PHPhotoLibrary.requestAuthorization(for: .addOnly) { status in
@@ -482,6 +597,94 @@ private struct EnhanceHomeView: View {
             }) { success, error in
                 Task { @MainActor in
                     appendLog(success ? "> Tersimpan ke Galeri Photos [OK]" : "> ERROR: \(error?.localizedDescription ?? "Gagal simpan")")
+                }
+            }
+        }
+    }
+}
+
+private struct TikTokUploadSheet: View {
+    @ObservedObject var zernio: ZernioStore
+    let fileURL: URL
+    let onSubmit: (String, ZernioTikTokPrivacy, Bool, Bool, Bool) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var caption = ""
+    @State private var privacy: ZernioTikTokPrivacy = .tiktokDraft
+    @State private var allowComment = true
+    @State private var allowDuet = true
+    @State private var allowStitch = true
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Akun TikTok Tujuan") {
+                    if zernio.accounts.count > 1 {
+                        Picker("Akun", selection: Binding(
+                            get: { zernio.selectedAccount?.id ?? "" },
+                            set: { zernio.selectAccount($0) }
+                        )) {
+                            ForEach(zernio.accounts) { acc in
+                                Text(acc.handleLabel).tag(acc.id)
+                            }
+                        }
+                    } else if let acc = zernio.selectedAccount {
+                        HStack {
+                            Image(systemName: "person.crop.circle.badge.checkmark").foregroundStyle(.green)
+                            Text(acc.handleLabel).font(.headline)
+                            Spacer()
+                            Text("AKTIF").font(.caption2.monospaced().bold()).foregroundStyle(.green)
+                        }
+                    }
+                    Text("File: \(fileURL.lastPathComponent)")
+                        .font(.caption.monospaced()).foregroundStyle(.secondary)
+                }
+
+                Section("Caption Video") {
+                    TextEditor(text: $caption)
+                        .frame(minHeight: 85)
+                    Text("Opsional • Maksimal 2200 karakter (hashtag didukung).")
+                        .font(.caption2).foregroundStyle(.secondary)
+                }
+
+                Section("Privasi & Mode Kirim") {
+                    Picker("Mode", selection: $privacy) {
+                        ForEach(ZernioTikTokPrivacy.allCases) { p in
+                            Text(p.rawValue).tag(p)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    Text(privacy.subtitle)
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+
+                Section("Interaksi TikTok") {
+                    Toggle("Izinkan Komentar", isOn: $allowComment)
+                    Toggle("Izinkan Duet", isOn: $allowDuet)
+                    Toggle("Izinkan Stitch", isOn: $allowStitch)
+                }
+
+                Section {
+                    Button {
+                        onSubmit(caption, privacy, allowComment, allowDuet, allowStitch)
+                        dismiss()
+                    } label: {
+                        Label("Kirim Sekarang ke TikTok", systemImage: "paperplane.fill")
+                            .font(.headline)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 6)
+                    }
+                    .tint(.pink)
+                    .disabled(zernio.selectedAccount == nil)
+                } footer: {
+                    Text("Video dikirim langsung dari penyimpanan sementara (tmp) agar struktur patch OQM tetap utuh.")
+                }
+            }
+            .navigationTitle("Upload ke TikTok")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Batal") { dismiss() }
                 }
             }
         }
