@@ -120,15 +120,14 @@ final class VideoEnhancer: @unchecked Sendable {
         }
     }
 
-    private func makeWatermarkImage(shortSide: Int) -> CIImage? {
-        let fontSize = max(18.0, (CGFloat(shortSide) * 0.032).rounded())
-        let font = CTFontCreateWithName("AvenirNext-Regular" as CFString, fontSize, nil)
+    private func makeWatermarkImage() -> CIImage? {
+        let fontSize: CGFloat = 10.0
+        let font = CTFontCreateWithName("HelveticaNeue" as CFString, fontSize, nil)
         let attrs: [NSAttributedString.Key: Any] = [
             NSAttributedString.Key(kCTFontAttributeName as String): font,
-            NSAttributedString.Key(kCTForegroundColorAttributeName as String): CGColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 0.42),
-            NSAttributedString.Key(kCTKernAttributeName as String): 1.6
+            NSAttributedString.Key(kCTForegroundColorAttributeName as String): CGColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 1.0)
         ]
-        let attrStr = NSAttributedString(string: "Novedia", attributes: attrs)
+        let attrStr = NSAttributedString(string: "novedia", attributes: attrs)
         let line = CTLineCreateWithAttributedString(attrStr)
 
         var ascent: CGFloat = 0
@@ -137,10 +136,9 @@ final class VideoEnhancer: @unchecked Sendable {
         let textWidth = CGFloat(CTLineGetTypographicBounds(line, &ascent, &descent, &leading))
         let textHeight = ascent + descent
 
-        let padX: CGFloat = 12
-        let padY: CGFloat = 10
-        let width = max(2, Int((textWidth + padX * 2).rounded(.up)))
-        let height = max(2, Int((textHeight + padY * 2).rounded(.up)))
+        let pad: CGFloat = 2.0
+        let width = max(2, Int((textWidth + pad * 2).rounded(.up)))
+        let height = max(2, Int((textHeight + pad * 2).rounded(.up)))
 
         let colorSpace = CGColorSpaceCreateDeviceRGB()
         let bitmapInfo = CGImageAlphaInfo.premultipliedLast.rawValue
@@ -160,51 +158,43 @@ final class VideoEnhancer: @unchecked Sendable {
         ctx.setShouldAntialias(true)
         ctx.setAllowsAntialiasing(true)
         ctx.setShouldSmoothFonts(true)
-        ctx.setShadow(
-            offset: CGSize(width: 0, height: -1),
-            blur: 3.0,
-            color: CGColor(red: 0.0, green: 0.0, blue: 0.0, alpha: 0.45)
-        )
 
         ctx.textMatrix = .identity
-        ctx.textPosition = CGPoint(x: padX, y: padY + descent)
+        ctx.textPosition = CGPoint(x: pad, y: pad + descent)
         CTLineDraw(line, ctx)
 
         guard let cgImg = ctx.makeImage() else { return nil }
         return CIImage(cgImage: cgImg, options: [.colorSpace: NSNull()])
     }
 
-    private func pingPong(_ value: CGFloat, maxRange: CGFloat) -> CGFloat {
-        guard maxRange > 0 else { return 0 }
-        let cycle = maxRange * 2.0
-        let mod = value.truncatingRemainder(dividingBy: cycle)
-        return mod <= maxRange ? mod : (cycle - mod)
-    }
-
     private func applyDiagonalWatermark(
         to image: CIImage,
         watermark: CIImage,
         timeSec: Double,
+        durationSec: Double,
         targetWidth: Int,
         targetHeight: Int
     ) -> CIImage {
         let tw = CGFloat(targetWidth)
         let th = CGFloat(targetHeight)
-        let shortSide = min(tw, th)
         let wmW = watermark.extent.width
         let wmH = watermark.extent.height
 
-        let marginX = (tw * 0.06).rounded()
-        let marginY = (th * 0.12).rounded()
-        let travelX = max(0, tw - wmW - marginX * 2.0)
-        let travelY = max(0, th - wmH - marginY * 2.0)
+        // Kompensasi padding internal 2px agar tepi teks tepat 12px dari pinggir video
+        let margin: CGFloat = 10.0
 
-        let t = CGFloat(max(0.0, timeSec))
-        let speedX = shortSide * 0.085
-        let speedY = shortSide * 0.068
+        // Core Image origin (0,0) di kiri-bawah:
+        // Mulai: ujung kiri atas (startX, startY) -> Akhir: ujung kanan bawah (endX, endY)
+        let startX = margin
+        let endX = max(startX, tw - margin - wmW)
+        let endY = margin
+        let startY = max(endY, th - margin - wmH)
 
-        let px = (marginX + pingPong(t * speedX, maxRange: travelX)).rounded()
-        let py = (marginY + pingPong(t * speedY, maxRange: travelY)).rounded()
+        let safeTime = timeSec.isFinite ? max(0.0, timeSec) : 0.0
+        let progress = CGFloat(min(1.0, safeTime / max(durationSec, 0.001)))
+
+        let px = (startX + (endX - startX) * progress).rounded()
+        let py = (startY + (endY - startY) * progress).rounded()
 
         let moved = watermark.transformed(by: CGAffineTransform(translationX: px, y: py))
         return moved.composited(over: image)
@@ -311,7 +301,7 @@ final class VideoEnhancer: @unchecked Sendable {
         let maxBudgetBps = Int((95.0 * 8.0 * 1024.0 * 1024.0) / durationSec)
         let targetBitrate = min(24_000_000, max(4_000_000, maxBudgetBps))
 
-        let watermarkCI = makeWatermarkImage(shortSide: min(targetWidth, targetHeight))
+        let watermarkCI = makeWatermarkImage()
 
         onLog("> Target: \(targetWidth)×\(targetHeight) • HEVC \(targetBitrate / 1_000_000) Mbps")
         if mode == .aiRepair {
@@ -323,7 +313,7 @@ final class VideoEnhancer: @unchecked Sendable {
         } else {
             onLog("> Engine: Fast GPU Metal [OK]")
         }
-        onLog("> Watermark: Diagonal \"Novedia\" [LOCKED]")
+        onLog("> Watermark: \"novedia\" 10px white • diagonal [LOCKED]")
         onLog("> Audio: \(audioTrack != nil ? "AAC 192kbps Stereo [SYNC]" : "No Audio")")
         onLog("> Memulai render \(estTotalFrames) frame...")
 
@@ -517,6 +507,7 @@ final class VideoEnhancer: @unchecked Sendable {
                                 to: ciImage,
                                 watermark: watermarkCI,
                                 timeSec: ptsSec,
+                                durationSec: durationSec,
                                 targetWidth: targetWidth,
                                 targetHeight: targetHeight
                             )
