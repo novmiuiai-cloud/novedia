@@ -127,13 +127,27 @@ private struct EnhanceHomeView: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 12) {
-                VStack(spacing: 4) {
-                    Image(systemName: "sparkles.tv.fill").font(.system(size: 36)).foregroundStyle(.cyan)
-                    Text("NOVEDIA").font(.title2.bold())
+                VStack(spacing: 3) {
+                    Text("NOVEDIA")
+                        .font(.system(size: 30, weight: .black, design: .rounded))
+                        .tracking(2.0)
+                        .foregroundStyle(
+                            LinearGradient(
+                                colors: [
+                                    Color(red: 0.15, green: 0.90, blue: 1.0),
+                                    Color(red: 0.38, green: 0.65, blue: 1.0),
+                                    Color(red: 0.72, green: 0.42, blue: 1.0),
+                                    Color(red: 1.0, green: 0.42, blue: 0.72),
+                                    Color(red: 1.0, green: 0.75, blue: 0.35)
+                                ],
+                                startPoint: .leading,
+                                endPoint: .trailing
+                            )
+                        )
                     Text("NOVEDIA ENGINE V4.3 • OQM")
                         .font(.caption2.monospaced()).tracking(1.5).foregroundStyle(.secondary)
                 }
-                .padding(.top, 2)
+                .padding(.top, 4)
 
                 Picker("Mode", selection: $selectedMode) {
                     ForEach(EnhancementMode.allCases) { mode in Text(mode.rawValue).tag(mode) }

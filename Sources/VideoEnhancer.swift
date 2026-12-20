@@ -8,6 +8,7 @@ import ImageIO
 import Metal
 import CoreML
 import Vision
+import UIKit
 
 enum EnhancementMode: String, CaseIterable, Identifiable {
     case fastGPU = "Cepat (GPU)"
@@ -46,6 +47,11 @@ final class VideoEnhancer: @unchecked Sendable {
     private let ciContext: CIContext
     private var isCancelled = false
     private var visionModel: VNCoreMLModel?
+    private let pauseCondition = NSCondition()
+    private var isPausedForBackground = false
+    private var isRenderingFrame = false
+    private var bgTaskID: UIBackgroundTaskIdentifier = .invalid
+    private var lifecycleObservers: [NSObjectProtocol] = []
 
     init() {
         let options: [CIContextOption: Any] = [
@@ -74,7 +80,95 @@ final class VideoEnhancer: @unchecked Sendable {
     }
 
     func cancel() {
+        pauseCondition.lock()
         isCancelled = true
+        isPausedForBackground = false
+        pauseCondition.broadcast()
+        pauseCondition.unlock()
+    }
+
+    private func waitIfPaused() -> Bool {
+        pauseCondition.lock()
+        defer { pauseCondition.unlock() }
+        while isPausedForBackground && !isCancelled { pauseCondition.wait() }
+        return isCancelled
+    }
+
+    private func setPaused(_ paused: Bool) {
+        pauseCondition.lock()
+        isPausedForBackground = paused
+        if !paused { pauseCondition.broadcast() }
+        pauseCondition.unlock()
+    }
+
+    private func resumeFromBackground() -> Bool {
+        pauseCondition.lock()
+        let wasPaused = isPausedForBackground
+        isPausedForBackground = false
+        pauseCondition.broadcast()
+        pauseCondition.unlock()
+        return wasPaused
+    }
+
+    private func setRenderingFrame(_ active: Bool) {
+        pauseCondition.lock()
+        isRenderingFrame = active
+        if !active { pauseCondition.broadcast() }
+        pauseCondition.unlock()
+    }
+
+    private func waitForInFlightFrame(timeout: TimeInterval) {
+        let deadline = Date().addingTimeInterval(timeout)
+        pauseCondition.lock()
+        while isRenderingFrame && Date() < deadline { pauseCondition.wait(until: deadline) }
+        pauseCondition.unlock()
+    }
+
+    @MainActor
+    private func endBackgroundTaskIfNeeded() {
+        if bgTaskID != .invalid {
+            UIApplication.shared.endBackgroundTask(bgTaskID)
+            bgTaskID = .invalid
+        }
+    }
+
+    @MainActor
+    private func startLifecycleMonitoring(onLog: @escaping @Sendable (String) -> Void) {
+        stopLifecycleMonitoring()
+        UIApplication.shared.isIdleTimerDisabled = true
+        let nc = NotificationCenter.default
+        let o1 = nc.addObserver(forName: UIApplication.willResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            guard let self else { return }
+            self.setPaused(true)
+            MainActor.assumeIsolated {
+                if self.bgTaskID == .invalid {
+                    self.bgTaskID = UIApplication.shared.beginBackgroundTask(withName: "NovediaRenderPause") {
+                        Task { @MainActor [weak self] in self?.endBackgroundTaskIfNeeded() }
+                    }
+                }
+            }
+            onLog("> Aplikasi pindah/minimize: render dijeda sementara...")
+        }
+        let o2 = nc.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
+            guard let self else { return }
+            self.setPaused(true)
+            self.waitForInFlightFrame(timeout: 1.5)
+        }
+        let o3 = nc.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            guard let self else { return }
+            let wasPaused = self.resumeFromBackground()
+            MainActor.assumeIsolated { self.endBackgroundTaskIfNeeded() }
+            if wasPaused { onLog("> Kembali aktif: melanjutkan render...") }
+        }
+        lifecycleObservers = [o1, o2, o3]
+    }
+
+    @MainActor
+    private func stopLifecycleMonitoring() {
+        for obs in lifecycleObservers { NotificationCenter.default.removeObserver(obs) }
+        lifecycleObservers.removeAll()
+        endBackgroundTaskIfNeeded()
+        UIApplication.shared.isIdleTimerDisabled = false
     }
 
     func inspectVideo(url: URL) async throws -> VideoMetadata {
@@ -204,7 +298,8 @@ final class VideoEnhancer: @unchecked Sendable {
         guard let visionModel else { return nil }
         let normalized = tile.transformed(by: CGAffineTransform(translationX: -tile.extent.origin.x, y: -tile.extent.origin.y))
         let rect = CGRect(origin: .zero, size: normalized.extent.size)
-        guard let cgImg = ciContext.createCGImage(normalized, from: rect, format: .RGBA8, colorSpace: CGColorSpaceCreateDeviceRGB()) else {
+        let srgb = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+        guard let cgImg = ciContext.createCGImage(normalized, from: rect, format: .RGBA8, colorSpace: srgb) else {
             return nil
         }
         let handler = VNImageRequestHandler(cgImage: cgImg, options: [:])
@@ -271,8 +366,14 @@ final class VideoEnhancer: @unchecked Sendable {
         onProgress: @escaping @Sendable (Double, Int, Int) -> Void,
         onLog: @escaping @Sendable (String) -> Void
     ) async throws {
+        pauseCondition.lock()
         isCancelled = false
+        isPausedForBackground = false
+        isRenderingFrame = false
+        pauseCondition.unlock()
         try? FileManager.default.removeItem(at: outputURL)
+        await startLifecycleMonitoring(onLog: onLog)
+        defer { Task { @MainActor in self.stopLifecycleMonitoring() } }
 
         let asset = AVURLAsset(url: inputURL)
         guard let videoTrack = try await asset.loadTracks(withMediaType: .video).first else {
@@ -409,7 +510,7 @@ final class VideoEnhancer: @unchecked Sendable {
             group.enter()
             writerVideoInput.requestMediaDataWhenReady(on: videoQueue) {
                 while writerVideoInput.isReadyForMoreMediaData && !videoFinished {
-                    if self.isCancelled {
+                    if self.waitIfPaused() {
                         videoFinished = true
                         writerVideoInput.markAsFinished()
                         reader.cancelReading()
@@ -417,7 +518,9 @@ final class VideoEnhancer: @unchecked Sendable {
                         return
                     }
 
+                    self.setRenderingFrame(true)
                     guard let sampleBuffer = readerVideoOutput.copyNextSampleBuffer() else {
+                        self.setRenderingFrame(false)
                         videoFinished = true
                         writerVideoInput.markAsFinished()
                         group.leave()
@@ -445,6 +548,7 @@ final class VideoEnhancer: @unchecked Sendable {
 
                         if mode == .aiRepair {
                             if let aiOut = self.runSmartTiledAI(on: ciImage, targetWidth: targetWidth, targetHeight: targetHeight) {
+                                let targetBounds = CGRect(x: 0, y: 0, width: targetWidth, height: targetHeight)
                                 var baseImg = ciImage
                                 if needsScale {
                                     let lanczos = CIFilter.lanczosScaleTransform()
@@ -453,11 +557,32 @@ final class VideoEnhancer: @unchecked Sendable {
                                     lanczos.aspectRatio = 1.0
                                     if let out = lanczos.outputImage { baseImg = out }
                                 }
+                                baseImg = baseImg.cropped(to: targetBounds)
+                                let aiCropped = aiOut.cropped(to: targetBounds)
+
+                                let lumaBlend = CIFilter.luminosityBlendMode()
+                                lumaBlend.inputImage = aiCropped
+                                lumaBlend.backgroundImage = baseImg
+                                var colorLockedAI = lumaBlend.outputImage ?? baseImg
+
+                                let colorCtrl = CIFilter.colorControls()
+                                colorCtrl.inputImage = colorLockedAI
+                                colorCtrl.saturation = 1.03
+                                colorCtrl.contrast = 1.04
+                                colorCtrl.brightness = 0.0
+                                if let out = colorCtrl.outputImage { colorLockedAI = out }
+
                                 let blend = CIFilter.dissolveTransition()
                                 blend.inputImage = baseImg
-                                blend.targetImage = aiOut
-                                blend.time = 0.55
-                                ciImage = blend.outputImage ?? aiOut
+                                blend.targetImage = colorLockedAI
+                                blend.time = 0.58
+                                ciImage = blend.outputImage ?? colorLockedAI
+
+                                let aiSharpen = CIFilter.sharpenLuminance()
+                                aiSharpen.inputImage = ciImage
+                                aiSharpen.sharpness = 0.25
+                                aiSharpen.radius = 1.0
+                                if let out = aiSharpen.outputImage { ciImage = out }
                             } else {
                                 let denoise = CIFilter.noiseReduction()
                                 denoise.inputImage = ciImage
@@ -521,6 +646,7 @@ final class VideoEnhancer: @unchecked Sendable {
                         }
                     }
 
+                    self.setRenderingFrame(false)
                     let progress = min(0.95, max(0.0, ptsSec / durationSec))
                     onProgress(progress, frameCount, estTotalFrames)
                 }
@@ -531,7 +657,7 @@ final class VideoEnhancer: @unchecked Sendable {
                 group.enter()
                 wAudio.requestMediaDataWhenReady(on: audioQueue) {
                     while wAudio.isReadyForMoreMediaData && !audioFinished {
-                        if self.isCancelled {
+                        if self.waitIfPaused() {
                             audioFinished = true
                             wAudio.markAsFinished()
                             group.leave()
@@ -562,7 +688,11 @@ final class VideoEnhancer: @unchecked Sendable {
 
         await writer.finishWriting()
         if writer.status == .failed {
-            throw EnhancerError.exportFailed(writer.error?.localizedDescription ?? "Writer gagal.")
+            let rawErr = writer.error?.localizedDescription ?? "Writer gagal."
+            if rawErr.localizedCaseInsensitiveContains("interrupted") {
+                throw EnhancerError.exportFailed("Sesi render terputus iOS karena terlalu lama di background. Biarkan Novedia terbuka saat memproses.")
+            }
+            throw EnhancerError.exportFailed(rawErr)
         }
 
         let outAttrs = try? FileManager.default.attributesOfItem(atPath: outputURL.path)
