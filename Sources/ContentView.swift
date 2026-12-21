@@ -632,12 +632,12 @@ private struct EnhanceHomeView: View {
                         appendLog(saved ? "> Saved to iOS Files [OK]" : "> Save to Files cancelled.")
                     }
                 case .uploadTikTok(let url):
-                    TikTokUploadSheet(zernio: zernio, fileURL: url) { caption, privacy, comment, duet, stitch in
+                    TikTokUploadSheet(zernio: zernio, fileURL: url) { caption, scheduledFor, comment, duet, stitch in
                         activeSheet = nil
                         startZernioUpload(
                             fileURL: url,
                             caption: caption,
-                            privacy: privacy,
+                            scheduledFor: scheduledFor,
                             allowComment: comment,
                             allowDuet: duet,
                             allowStitch: stitch
@@ -830,7 +830,7 @@ private struct EnhanceHomeView: View {
     private func startZernioUpload(
         fileURL: URL,
         caption: String,
-        privacy: ZernioTikTokPrivacy,
+        scheduledFor: Date?,
         allowComment: Bool,
         allowDuet: Bool,
         allowStitch: Bool
@@ -844,7 +844,18 @@ private struct EnhanceHomeView: View {
         progress = 0.02
         statusTitle = "Uploading to TikTok via Zernio..."
         appendLog("> --------------------------------")
-        appendLog("> Zernio: Target \(account.handleLabel) (\(privacy.rawValue))")
+        var scheduleLabel: String? = nil
+        if let date = scheduledFor {
+            let df = DateFormatter()
+            df.dateStyle = .medium
+            df.timeStyle = .short
+            scheduleLabel = df.string(from: date)
+        }
+        if let label = scheduleLabel {
+            appendLog("> Zernio: Target \(account.handleLabel) • Schedule: \(label)")
+        } else {
+            appendLog("> Zernio: Target \(account.handleLabel)")
+        }
         UIApplication.shared.isIdleTimerDisabled = true
 
         Task {
@@ -860,7 +871,7 @@ private struct EnhanceHomeView: View {
                     apiKey: apiKey,
                     account: account,
                     caption: caption,
-                    privacy: privacy,
+                    scheduledFor: scheduledFor,
                     allowComment: allowComment,
                     allowDuet: allowDuet,
                     allowStitch: allowStitch,
@@ -873,8 +884,13 @@ private struct EnhanceHomeView: View {
                 )
                 await MainActor.run {
                     self.progress = 1.0
-                    self.statusTitle = "Sent to TikTok (\(res.status))!"
-                    self.appendLog("> Zernio: Post ID \(res.postID) • Status: \(res.status) [UPLOAD OK]")
+                    if let label = scheduleLabel {
+                        self.statusTitle = "Upload complete!"
+                        self.appendLog("> Zernio: Scheduled for \(label) • Post ID \(res.postID) [OK]")
+                    } else {
+                        self.statusTitle = "Published to TikTok!"
+                        self.appendLog("> Zernio: Published • Post ID \(res.postID) [OK]")
+                    }
                     if let url = res.postURL, !url.isEmpty {
                         self.appendLog("> URL: \(url)")
                     }
@@ -909,11 +925,12 @@ private struct EnhanceHomeView: View {
 private struct TikTokUploadSheet: View {
     @ObservedObject var zernio: ZernioStore
     let fileURL: URL
-    let onSubmit: (String, ZernioTikTokPrivacy, Bool, Bool, Bool) -> Void
+    let onSubmit: (String, Date?, Bool, Bool, Bool) -> Void
 
     @Environment(\.dismiss) private var dismiss
     @State private var caption = ""
-    @State private var privacy: ZernioTikTokPrivacy = .tiktokDraft
+    @State private var isScheduled = false
+    @State private var scheduledDate = Date().addingTimeInterval(3600)
     @State private var allowComment = true
     @State private var allowDuet = true
     @State private var allowStitch = true
@@ -950,15 +967,27 @@ private struct TikTokUploadSheet: View {
                         .font(.caption2).foregroundStyle(.secondary)
                 }
 
-                Section("Privacy & Delivery Mode") {
-                    Picker("Mode", selection: $privacy) {
-                        ForEach(ZernioTikTokPrivacy.allCases) { p in
-                            Text(p.rawValue).tag(p)
-                        }
+                Section("Publish Schedule") {
+                    Picker("Timing", selection: $isScheduled) {
+                        Text("Post Now").tag(false)
+                        Text("Schedule").tag(true)
                     }
                     .pickerStyle(.segmented)
-                    Text(privacy.subtitle)
-                        .font(.caption).foregroundStyle(.secondary)
+                    if isScheduled {
+                        DatePicker(
+                            "Schedule Time",
+                            selection: $scheduledDate,
+                            in: Date()...,
+                            displayedComponents: [.date, .hourAndMinute]
+                        )
+                        Text("Uploaded to Zernio now and auto-published at the chosen time.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Text("Publishes immediately after upload finishes.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
                 }
 
                 Section("TikTok Interactions") {
@@ -969,10 +998,10 @@ private struct TikTokUploadSheet: View {
 
                 Section {
                     Button {
-                        onSubmit(caption, privacy, allowComment, allowDuet, allowStitch)
+                        onSubmit(caption, isScheduled ? scheduledDate : nil, allowComment, allowDuet, allowStitch)
                         dismiss()
                     } label: {
-                        Label("Post Now to TikTok", systemImage: "paperplane.fill")
+                        Label(isScheduled ? "Schedule TikTok Post" : "Post Now to TikTok", systemImage: isScheduled ? "calendar.badge.clock" : "paperplane.fill")
                             .font(.headline)
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 6)

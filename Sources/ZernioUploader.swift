@@ -93,7 +93,7 @@ enum ZernioUploader {
         apiKey: String,
         account: ZernioTikTokAccount,
         caption: String,
-        privacy: ZernioTikTokPrivacy,
+        scheduledFor: Date? = nil,
         allowComment: Bool,
         allowDuet: Bool,
         allowStitch: Bool,
@@ -153,10 +153,17 @@ enum ZernioUploader {
 
         // 3. Publish / Kirim Draft ke TikTok via POST /v1/posts
         onProgress(0.90)
-        onLog("> Zernio: Publishing to TikTok (\(account.handleLabel) • \(privacy.rawValue))...")
+        if let scheduleDate = scheduledFor {
+            let df = DateFormatter()
+            df.dateStyle = .medium
+            df.timeStyle = .short
+            onLog("> Zernio: Scheduling for TikTok (\(account.handleLabel)) • \(df.string(from: scheduleDate))...")
+        } else {
+            onLog("> Zernio: Publishing to TikTok (\(account.handleLabel))...")
+        }
 
         var tiktokSettings: [String: Any] = [
-            "privacy_level": privacy == .privateOnly ? "SELF_ONLY" : "PUBLIC_TO_EVERYONE",
+            "privacy_level": "PUBLIC_TO_EVERYONE",
             "allow_comment": allowComment,
             "allow_duet": allowDuet,
             "allow_stitch": allowStitch,
@@ -167,13 +174,9 @@ enum ZernioUploader {
             "auto_add_music": false,
             "video_made_with_ai": false
         ]
-        if privacy == .tiktokDraft {
-            tiktokSettings["draft"] = true
-        }
 
         var postBody: [String: Any] = [
             "content": caption.trimmingCharacters(in: .whitespacesAndNewlines),
-            "publishNow": true,
             "mediaItems": [
                 [
                     "type": "video",
@@ -190,6 +193,14 @@ enum ZernioUploader {
             ],
             "tiktokSettings": tiktokSettings
         ]
+        if let scheduleDate = scheduledFor {
+            let iso = ISO8601DateFormatter()
+            iso.formatOptions = [.withInternetDateTime]
+            postBody["scheduledFor"] = iso.string(from: scheduleDate)
+            postBody["timezone"] = TimeZone.current.identifier
+        } else {
+            postBody["publishNow"] = true
+        }
         if let pid = account.profileId, !pid.isEmpty {
             postBody["profileId"] = pid
         }
