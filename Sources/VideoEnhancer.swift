@@ -41,7 +41,7 @@ enum OutputVideoCodec: String, CaseIterable, Identifiable, Sendable {
     var subtitle: String {
         switch self {
         case .h264AntiLag:
-            return "Smooth TikTok playback • ~12 Mbps • 1s GOP (Recommended)"
+            return "Smooth TikTok playback • ~8.5 Mbps • 1s GOP (Recommended)"
         case .hevcMax:
             return "High-bitrate archive • ~24 Mbps • Max detail"
         }
@@ -56,7 +56,7 @@ enum OutputVideoCodec: String, CaseIterable, Identifiable, Sendable {
 
     var targetCeilingBps: Int {
         switch self {
-        case .h264AntiLag: return 12_000_000
+        case .h264AntiLag: return 8_500_000
         case .hevcMax: return 24_000_000
         }
     }
