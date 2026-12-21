@@ -229,14 +229,91 @@ enum SilentTailPatcher {
         do {
             let outHandle = try FileHandle(forWritingTo: outputURL)
             defer { try? outHandle.close() }
-            for box in top {
-                if box.start == moovInfo.start {
-                    guard box.size <= 0xFFFF_FFFF else { throw OQMError.patchFailed("moov > 4GB.") }
-                    var hdr = MP4Binary.packU32(UInt32(box.size)); hdr.append(MP4Binary.fourccBytes("free"))
-                    try outHandle.write(contentsOf: hdr)
-                    try streamCopy(from: inHandle, to: outHandle, offset: box.start + 8, length: box.size - 8)
-                } else if box.isZeroLength {
-                    guard box.size <= 0xFFFF_FFFF else { throw OQMError.patchFailed("Zero-length box exceeds 4 GB.") }
+            // True Faststart OQM: ftyp -> relocated moov -> body (mdat) -> silent-tail mdat
+            let prefixBoxes = top.filter { $0.type == "ftyp" }
+            let bodyBoxes = top.filter { $0.start != moovInfo.start && $0.type != "ftyp" }
+            let prefixSize = prefixBoxes.reduce(UInt64(0)) { $0 + $1.size }
+
+            var trackTables: [(box: MP4Box, origWidth: Int, offsets: [UInt64])] = []
+            for trak in (root.children ?? []) where trak.type == "trak" {
+                guard let mdia = trak.find("mdia"),
+                      let minf = mdia.find("minf"),
+                      let stbl = minf.find("stbl"),
+                      let offBox = stbl.find("stco") ?? stbl.find("co64") else { continue }
+                let origWidth = (offBox.type == "co64") ? 8 : 4
+                let p = Data(offBox.payload)
+                guard p.count >= 8 else { throw OQMError.patchFailed("Invalid chunk offset table.") }
+                let count = Int(try MP4Binary.readU32(p, at: 4))
+                guard p.count >= 8 + count * origWidth else { throw OQMError.patchFailed("Truncated chunk offset table.") }
+                var vals: [UInt64] = []
+                vals.reserveCapacity(count)
+                for i in 0..<count {
+                    var v: UInt64 = 0
+                    let base = 8 + i * origWidth
+                    for b in 0..<origWidth {
+                        v = (v << 8) | UInt64(p[p.startIndex + base + b])
+                    }
+                    vals.append(v)
+                }
+                trackTables.append((offBox, origWidth, vals))
+            }
+            guard !trackTables.isEmpty else { throw OQMError.patchFailed("No track chunk offset tables found.") }
+
+            var moovData = root.serialize()
+            var converged = false
+            for _ in 0..<4 {
+                let candidateSize = UInt64(moovData.count)
+                var mappedStarts: [(origStart: UInt64, origEnd: UInt64, newStart: UInt64)] = []
+                var cursor = prefixSize + candidateSize
+                for b in bodyBoxes {
+                    mappedStarts.append((b.start, b.start + b.size, cursor))
+                    cursor += b.size
+                }
+                let silentPayloadStart = cursor + 8
+
+                for entry in trackTables {
+                    var remapped: [UInt64] = []
+                    remapped.reserveCapacity(entry.offsets.count)
+                    var maxVal: UInt64 = 0
+                    for orig in entry.offsets {
+                        let newVal: UInt64
+                        if orig >= fileSize + 8 {
+                            newVal = silentPayloadStart + (orig - (fileSize + 8))
+                        } else if let seg = mappedStarts.first(where: { orig >= $0.origStart && orig < $0.origEnd }) {
+                            newVal = seg.newStart + (orig - seg.origStart)
+                        } else {
+                            throw OQMError.patchFailed("Chunk offset out of range during faststart relocation.")
+                        }
+                        if newVal > maxVal { maxVal = newVal }
+                        remapped.append(newVal)
+                    }
+                    let outWidth = (entry.origWidth == 8 || maxVal > 0xFFFF_FFFF) ? 8 : 4
+                    var buf = MP4Binary.packU32s([0, UInt32(remapped.count)])
+                    buf.reserveCapacity(8 + remapped.count * outWidth)
+                    for v in remapped {
+                        buf.append(outWidth == 8 ? MP4Binary.packU64(v) : MP4Binary.packU32(UInt32(v)))
+                    }
+                    entry.box.type = outWidth == 8 ? "co64" : "stco"
+                    entry.box.payload = buf
+                }
+
+                let nextData = root.serialize()
+                if UInt64(nextData.count) == candidateSize {
+                    moovData = nextData
+                    converged = true
+                    break
+                }
+                moovData = nextData
+            }
+            guard converged else { throw OQMError.patchFailed("Faststart moov size failed to converge.") }
+
+            for box in prefixBoxes {
+                try streamCopy(from: inHandle, to: outHandle, offset: box.start, length: box.size)
+            }
+            try outHandle.write(contentsOf: moovData)
+            for box in bodyBoxes {
+                if box.isZeroLength {
+                    guard box.size <= 0xFFFF_FFFF else { throw OQMError.patchFailed("Zero-length box > 4GB.") }
                     try outHandle.write(contentsOf: MP4Binary.packU32(UInt32(box.size)))
                     try streamCopy(from: inHandle, to: outHandle, offset: box.start + 4, length: box.size - 4)
                 } else {
@@ -246,7 +323,6 @@ enum SilentTailPatcher {
             var silence = Data(capacity: silentFrame.count * tailFrames)
             for _ in 0..<tailFrames { silence.append(silentFrame) }
             try outHandle.write(contentsOf: MP4Box(type: "mdat", payload: silence).serialize())
-            try outHandle.write(contentsOf: root.serialize())
         }
 
         let outAttrs = try? FileManager.default.attributesOfItem(atPath: outputURL.path)
