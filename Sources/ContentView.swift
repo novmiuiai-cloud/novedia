@@ -305,7 +305,6 @@ private struct EnhanceHomeView: View {
     @State private var inputURL: URL?
     @State private var outputURL: URL?
     @State private var outputIsOQM = false
-    @State private var enableOQM = true
     @State private var isProcessing = false
     @State private var isUploading = false
     @State private var progress: Double = 0
@@ -346,39 +345,63 @@ private struct EnhanceHomeView: View {
                 }
                 .padding(.top, 4)
 
-                HStack {
-                    Text("Anti-compression method")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.white)
-                        Spacer()
-                    Toggle("", isOn: $enableOQM).labelsHidden().tint(.teal)
-                }
-                .padding(.horizontal, 14).padding(.vertical, 10)
-                .background(Color.white.opacity(0.05))
-                .clipShape(RoundedRectangle(cornerRadius: 12))
-                .disabled(isBusy)
-
-                HStack(spacing: 10) {
-                    Button { activeSheet = .pickPhoto } label: {
-                            Label("Photos", systemImage: "photo.on.rectangle.angled")
-                                .font(.subheadline.weight(.semibold))
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 12)
-                                .background(Color.cyan.opacity(0.16))
-                                .foregroundStyle(.cyan)
-                                .clipShape(RoundedRectangle(cornerRadius: 12))
+                    // Unified Video Input Menu (Photo Library / Choose Files)
+                    Menu {
+                        Button {
+                            activeSheet = .pickPhoto
+                        } label: {
+                            Label("Photo Library", systemImage: "photo.on.rectangle.angled")
                         }
-                        .disabled(isBusy)
-
-                    Button { activeSheet = .importFile } label: {
-                        Label("Files", systemImage: "folder.fill")
-                            .font(.subheadline.weight(.semibold))
-                            .frame(maxWidth: .infinity).padding(.vertical, 13)
-                            .background(Color.indigo.opacity(0.22)).foregroundStyle(.indigo)
-                            .clipShape(RoundedRectangle(cornerRadius: 14))
+                        Button {
+                            activeSheet = .importFile
+                        } label: {
+                            Label("Choose Files", systemImage: "folder")
+                        }
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: "plus.circle.fill")
+                            Text("Select Video")
+                        }
+                        .font(.subheadline.weight(.semibold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 13)
+                        .background(Color.cyan.opacity(0.16))
+                        .foregroundStyle(.cyan)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 14)
+                                .stroke(Color.cyan.opacity(0.45), lineWidth: 1)
+                        )
+                        .clipShape(RoundedRectangle(cornerRadius: 14))
                     }
                     .disabled(isBusy)
-                }
+
+                    // Codec Checkbox: Checked = H.264 Anti-Lag, Unchecked = HEVC Max
+                    Button {
+                        selectedCodecRaw = (activeCodec == .h264AntiLag)
+                            ? OutputVideoCodec.hevcMax.rawValue
+                            : OutputVideoCodec.h264AntiLag.rawValue
+                    } label: {
+                        HStack(alignment: .center, spacing: 10) {
+                            Text("Fix Lag Novedia Engine")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(.white)
+                            Spacer()
+                            Image(systemName: activeCodec == .h264AntiLag ? "checkmark.circle.fill" : "circle")
+                                .font(.system(size: 20))
+                                .foregroundStyle(activeCodec == .h264AntiLag ? .green : .white.opacity(0.45))
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 12)
+                        .background(Color.white.opacity(0.05))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 14)
+                                .stroke(Color.white.opacity(0.22), lineWidth: 1)
+                        )
+                        .clipShape(RoundedRectangle(cornerRadius: 14))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(isBusy)
+
 // Slot Progres & Aksi Statis di Atas Log (Tinggi Terkunci 124pt)
                     ZStack {
                         if isBusy {
@@ -536,7 +559,7 @@ private struct EnhanceHomeView: View {
                             VStack(spacing: 8) {
                                 Button { startEnhance(url: inputURL) } label: {
                                     Label(
-                                        enableOQM ? "Enhance + OQM" : "Enhance Video",
+                                        "Enhance Video",
                                         systemImage: "sparkles"
                                     )
                                     .font(.headline)
@@ -556,11 +579,11 @@ private struct EnhanceHomeView: View {
                                 HStack(spacing: 8) {
                                     Image(systemName: "film.stack")
                                         .foregroundStyle(.cyan.opacity(0.8))
-                                    Text("Ready • \(activeCodec.title)")
+                                    Text("Ready")
                                         .font(.subheadline.weight(.semibold))
                                         .foregroundStyle(.white.opacity(0.85))
                                 }
-                                Text("Select a video from Photos or Files above")
+                                Text("Tap Select Video above to get started")
                                     .font(.caption2)
                                     .foregroundStyle(.secondary)
                             }
@@ -570,7 +593,7 @@ private struct EnhanceHomeView: View {
                     .frame(maxWidth: .infinity)
                     .frame(height: 124)
                     .background(Color.white.opacity(0.05))
-                    .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.white.opacity(0.08), lineWidth: 1))
+                    .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.white.opacity(0.22), lineWidth: 1))
                     .clipShape(RoundedRectangle(cornerRadius: 16))
 
                     // Kotak Log Statis di Bawah Panel Progres (Ukuran Tetap, Teks Naik Otomatis)
@@ -597,7 +620,7 @@ private struct EnhanceHomeView: View {
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background(Color(red: 0.04, green: 0.05, blue: 0.07))
-                    .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.white.opacity(0.12), lineWidth: 1))
+                    .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.white.opacity(0.22), lineWidth: 1))
                     .clipShape(RoundedRectangle(cornerRadius: 16))
             }
             .padding()
@@ -718,7 +741,7 @@ private struct EnhanceHomeView: View {
 
     private func startEnhance(url: URL) {
         let prevOut = outputURL
-        let runOQM = enableOQM
+        let runOQM = true
         let activeCodec = OutputVideoCodec.saved
         let beforeMB = inputFileSizeMB > 0 ? inputFileSizeMB : fileSizeMB(at: url)
 

@@ -2,7 +2,6 @@ import SwiftUI
 
 struct SettingsView: View {
     @ObservedObject var zernio: ZernioStore
-    @AppStorage(OutputVideoCodec.storageKey) private var selectedCodecRaw: String = OutputVideoCodec.h264AntiLag.rawValue
     @State private var keyInput: String = ""
     @State private var showKey = false
     @State private var isChecking = false
@@ -25,7 +24,7 @@ struct SettingsView: View {
                             RoundedRectangle(cornerRadius: 14)
                                 .fill(Color.cyan.opacity(0.14))
                                 .frame(width: 56, height: 56)
-                                .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.cyan.opacity(0.35), lineWidth: 1))
+                                .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.cyan.opacity(0.45), lineWidth: 1))
                             Image(systemName: "sparkles.tv.fill")
                                 .font(.system(size: 26))
                                 .foregroundStyle(.cyan)
@@ -47,67 +46,8 @@ struct SettingsView: View {
                     }
                     .padding(16)
                     .background(Color(red: 0.06, green: 0.07, blue: 0.10))
-                    .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.white.opacity(0.10), lineWidth: 1))
+                    .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.white.opacity(0.22), lineWidth: 1))
                     .clipShape(RoundedRectangle(cornerRadius: 16))
-
-                    // Box 0: Output Video Codec (1x Render VideoToolbox)
-                VStack(alignment: .leading, spacing: 12) {
-                    HStack(spacing: 8) {
-                        Image(systemName: "film.stack.fill")
-                            .foregroundColor(.cyan)
-                        Text("Output Video Codec")
-                            .font(.subheadline.bold())
-                            .foregroundColor(.white)
-                        Spacer()
-                        Text(selectedCodec.shortLabel)
-                            .font(.caption2.bold())
-                            .foregroundColor(.cyan)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 3)
-                            .background(Color.cyan.opacity(0.16))
-                            .cornerRadius(6)
-                    }
-
-                    VStack(spacing: 8) {
-                        ForEach(OutputVideoCodec.allCases) { codec in
-                            let isSelected = (selectedCodec == codec)
-                            Button {
-                                selectedCodecRaw = codec.rawValue
-                            } label: {
-                                HStack(alignment: .center, spacing: 10) {
-                                    Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                                        .font(.system(size: 18))
-                                        .foregroundColor(isSelected ? .cyan : .gray)
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(codec.title)
-                                            .font(.subheadline.weight(.semibold))
-                                            .foregroundColor(.white)
-                                        Text(codec.subtitle)
-                                            .font(.caption2)
-                                            .foregroundColor(.gray)
-                                            .multilineTextAlignment(.leading)
-                                    }
-                                    Spacer()
-                                }
-                                .padding(10)
-                                .background(isSelected ? Color.cyan.opacity(0.12) : Color.white.opacity(0.03))
-                                .cornerRadius(10)
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 10)
-                                        .stroke(isSelected ? Color.cyan.opacity(0.65) : Color.white.opacity(0.08), lineWidth: 1)
-                                )
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                }
-                .padding(14)
-                .background(Color(white: 0.11))
-                .cornerRadius(14)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 14)
-                        .stroke(Color.white.opacity(0.08), lineWidth: 1)
-                )
 
                 // Box 1: Integrasi Zernio API (BYOK Keychain Lokal)
                     SettingsBox(title: "ZERNIO API • TIKTOK DIRECT UPLOAD", systemImage: "paperplane.fill", accent: .pink) {
@@ -125,7 +65,7 @@ struct SettingsView: View {
                                 .autocorrectionDisabled(true)
                                 .padding(.horizontal, 12).padding(.vertical, 10)
                                 .background(Color.black.opacity(0.45))
-                                .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.white.opacity(0.12), lineWidth: 1))
+                                .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.white.opacity(0.22), lineWidth: 1))
                                 .clipShape(RoundedRectangle(cornerRadius: 10))
 
                                 Button { showKey.toggle() } label: {
@@ -190,19 +130,14 @@ struct SettingsView: View {
                                     ForEach(zernio.accounts) { acc in
                                         let isSelected = zernio.selectedAccount?.id == acc.id
                                         Button { zernio.selectAccount(acc.id) } label: {
-                                            HStack(spacing: 10) {
+                                            HStack(alignment: .center, spacing: 10) {
                                                 Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                                                    .font(.system(size: 18))
                                                     .foregroundStyle(isSelected ? .green : .secondary)
-                                                VStack(alignment: .leading, spacing: 2) {
-                                                    Text(acc.handleLabel)
-                                                        .font(.subheadline.weight(.semibold))
-                                                        .foregroundStyle(.white)
-                                                    if !acc.displayName.isEmpty && acc.displayName != acc.username {
-                                                        Text(acc.displayName)
-                                                            .font(.caption2)
-                                                            .foregroundStyle(.secondary)
-                                                    }
-                                                }
+                                                Text(acc.handleLabel)
+                                                    .font(.subheadline.weight(.semibold))
+                                                    .foregroundStyle(.white)
+                                                    .lineLimit(1)
                                                 Spacer()
                                                 Text(acc.isActive ? "ACTIVE" : "RECONNECT")
                                                     .font(.system(size: 9, weight: .bold, design: .monospaced))
@@ -215,7 +150,7 @@ struct SettingsView: View {
                                             .background(Color.white.opacity(isSelected ? 0.08 : 0.03))
                                             .overlay(
                                                 RoundedRectangle(cornerRadius: 10)
-                                                    .stroke(isSelected ? Color.green.opacity(0.45) : Color.white.opacity(0.06), lineWidth: 1)
+                                                    .stroke(isSelected ? Color.green.opacity(0.60) : Color.white.opacity(0.18), lineWidth: 1)
                                             )
                                             .clipShape(RoundedRectangle(cornerRadius: 10))
                                         }
@@ -234,12 +169,12 @@ struct SettingsView: View {
                     // Box 2: Pengembang & Kontributor
                     SettingsBox(title: "DEVELOPERS & CONTRIBUTORS", systemImage: "person.2.fill", accent: .cyan) {
                         ContributorRow(
-                            icon: "person.crop.circle.fill", tint: .cyan, name: "novmiui", badge: "CREATOR",
+                            icon: "person.crop.circle.fill", tint: .cyan, name: "Novedia", badge: "CREATOR",
                             role: "Creator, workflow architect, device tester, and lead developer of Novedia."
                         )
                         SettingsDivider()
                         ContributorRow(
-                            icon: "sparkles", tint: .mint, name: "Gemini AI", badge: "COLLABORATOR",
+                            icon: "sparkles", tint: .mint, name: "Novedia Engine Team", badge: "COLLABORATOR",
                             role: "Technical architecture collaborator, Swift/Metal porting, and render, OQM & Zernio pipeline optimization."
                         )
                     }
@@ -297,9 +232,6 @@ struct SettingsView: View {
         }
     }
 
-    private var selectedCodec: OutputVideoCodec {
-        OutputVideoCodec(rawValue: selectedCodecRaw) ?? .h264AntiLag
-    }
 
     private func saveAndVerifyKey() {
         let trimmed = keyInput.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -352,7 +284,7 @@ private struct SettingsBox<Content: View>: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Color(red: 0.06, green: 0.07, blue: 0.10))
-        .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.white.opacity(0.09), lineWidth: 1))
+        .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.white.opacity(0.22), lineWidth: 1))
         .clipShape(RoundedRectangle(cornerRadius: 16))
     }
 }

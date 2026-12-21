@@ -26,3 +26,8 @@ Native iOS video enhancer with **Anti-Compression Method (OQM Silent-Tail, MIT)*
 ## License & Attribution
 - Licensed under the **MIT License** (`LICENSE`).
 - OQM Silent-Tail module adapted under MIT License (`naveen-gunawardana/open-quality-method` & `buwryme/tiktok-lossless-upload`).
+
+### Fix Lag Novedia Engine (Codec Toggle)
+- **Checked (Default):** Uses **H.264 Anti-Lag** (~12 Mbps, 2s GOP, Rec.709) for smooth TikTok feed playback.
+- **Unchecked:** Switches to **HEVC Max** (~24 Mbps) for maximum high-bitrate detail.
+- **Always-On Anti-Compression & Clean Metadata:** OQM Silent-Tail runs automatically in the background, source AI/editor metadata is stripped, and clean `Novedia` metadata is embedded.

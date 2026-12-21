@@ -205,6 +205,21 @@ final class VideoEnhancer: @unchecked Sendable {
         UIApplication.shared.isIdleTimerDisabled = false
     }
 
+    private static func novediaMetadataItems() -> [AVMetadataItem] {
+        let entries: [(AVMetadataIdentifier, String)] = [
+            (.commonIdentifierSoftware, "Novedia"),
+            (.commonIdentifierArtist, "Novedia"),
+            (.commonIdentifierDescription, "Novedia Engine"),
+            (.iTunesMetadataUserComment, "Novedia Engine")
+        ]
+        return entries.map { identifier, value in
+            let item = AVMutableMetadataItem()
+            item.identifier = identifier
+            item.value = value as NSString
+            return item
+        }
+    }
+
     func inspectVideo(url: URL) async throws -> VideoMetadata {
         let asset = AVURLAsset(url: url)
         guard let videoTrack = try await asset.loadTracks(withMediaType: .video).first else {
@@ -432,6 +447,7 @@ final class VideoEnhancer: @unchecked Sendable {
         guard let writer = try? AVAssetWriter(outputURL: outputURL, fileType: .mp4) else {
             throw EnhancerError.cannotCreateWriter
         }
+        writer.metadata = Self.novediaMetadataItems()
 
         let readerVideoOutput = AVAssetReaderTrackOutput(
             track: videoTrack,
