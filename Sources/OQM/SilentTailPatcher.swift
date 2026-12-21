@@ -229,45 +229,176 @@ enum SilentTailPatcher {
         do {
             let outHandle = try FileHandle(forWritingTo: outputURL)
             defer { try? outHandle.close() }
-            // True Faststart OQM: ftyp -> relocated moov -> body (mdat) -> silent-tail mdat
+            // True Faststart + Tight DTS Interleaving OQM: ftyp -> moov -> interleaved mdat -> silent mdat
             let prefixBoxes = top.filter { $0.type == "ftyp" }
             let bodyBoxes = top.filter { $0.start != moovInfo.start && $0.type != "ftyp" }
+            let otherBodyBoxes = bodyBoxes.filter { $0.type != "mdat" && $0.type != "free" && $0.type != "wide" }
             let prefixSize = prefixBoxes.reduce(UInt64(0)) { $0 + $1.size }
+            let otherBodySize = otherBodyBoxes.reduce(UInt64(0)) { $0 + $1.size }
+
+            struct InterleaveChunk {
+                let origOffset: UInt64
+                let length: UInt64
+                let dtsSec: Double
+                let isVideo: Bool
+                let chunkIndex: Int
+            }
 
             var trackTables: [(box: MP4Box, origWidth: Int, offsets: [UInt64])] = []
+            var uniqueChunks: [InterleaveChunk] = []
+            var seenOffsets: Set<UInt64> = []
+
             for trak in (root.children ?? []) where trak.type == "trak" {
                 guard let mdia = trak.find("mdia"),
+                      let mdhd = mdia.find("mdhd"),
                       let minf = mdia.find("minf"),
                       let stbl = minf.find("stbl"),
+                      let stscBox = stbl.find("stsc"),
+                      let stszBox = stbl.find("stsz"),
+                      let sttsBox = stbl.find("stts"),
                       let offBox = stbl.find("stco") ?? stbl.find("co64") else { continue }
+
+                var isVideoTrack = false
+                if let hdlr = mdia.find("hdlr"), hdlr.payload.count >= 12 {
+                    let hData = Data(hdlr.payload)
+                    let hStart = hData.startIndex
+                    let handlerType = String(bytes: hData[(hStart + 8)..<(hStart + 12)], encoding: .ascii)
+                    isVideoTrack = (handlerType == "vide")
+                }
+
+                let mdhdData = Data(mdhd.payload)
+                guard !mdhdData.isEmpty else { throw OQMError.patchFailed("Empty mdhd box.") }
+                let mdhdVer = mdhdData[mdhdData.startIndex]
+                let tsOff = (mdhdVer == 1) ? 20 : 12
+                guard mdhdData.count >= tsOff + 4 else { throw OQMError.patchFailed("Truncated mdhd box.") }
+                let timescale = try MP4Binary.readU32(mdhdData, at: tsOff)
+                guard timescale > 0 else { throw OQMError.patchFailed("Invalid track timescale.") }
+
                 let origWidth = (offBox.type == "co64") ? 8 : 4
                 let p = Data(offBox.payload)
                 guard p.count >= 8 else { throw OQMError.patchFailed("Invalid chunk offset table.") }
-                let count = Int(try MP4Binary.readU32(p, at: 4))
-                guard p.count >= 8 + count * origWidth else { throw OQMError.patchFailed("Truncated chunk offset table.") }
-                var vals: [UInt64] = []
-                vals.reserveCapacity(count)
-                for i in 0..<count {
+                let chunkCount = Int(try MP4Binary.readU32(p, at: 4))
+                guard p.count >= 8 + chunkCount * origWidth else { throw OQMError.patchFailed("Truncated chunk offset table.") }
+                var offsets: [UInt64] = []
+                offsets.reserveCapacity(chunkCount)
+                for i in 0..<chunkCount {
                     var v: UInt64 = 0
                     let base = 8 + i * origWidth
                     for b in 0..<origWidth {
                         v = (v << 8) | UInt64(p[p.startIndex + base + b])
                     }
-                    vals.append(v)
+                    offsets.append(v)
                 }
-                trackTables.append((offBox, origWidth, vals))
+                trackTables.append((offBox, origWidth, offsets))
+
+                let stszData = Data(stszBox.payload)
+                guard stszData.count >= 12 else { throw OQMError.patchFailed("Truncated stsz box.") }
+                let fixedSampleSize = try MP4Binary.readU32(stszData, at: 4)
+                let sampleCount = Int(try MP4Binary.readU32(stszData, at: 8))
+                if fixedSampleSize == 0 {
+                    guard stszData.count >= 12 + sampleCount * 4 else { throw OQMError.patchFailed("Truncated stsz table.") }
+                }
+
+                let stscData = Data(stscBox.payload)
+                guard stscData.count >= 8 else { throw OQMError.patchFailed("Truncated stsc box.") }
+                let stscCount = Int(try MP4Binary.readU32(stscData, at: 4))
+                guard stscCount > 0, stscData.count >= 8 + stscCount * 12 else { throw OQMError.patchFailed("Truncated stsc table.") }
+                var stscEntries: [(firstChunk: Int, spc: Int)] = []
+                stscEntries.reserveCapacity(stscCount)
+                for j in 0..<stscCount {
+                    let fc = Int(try MP4Binary.readU32(stscData, at: 8 + j * 12))
+                    let spc = Int(try MP4Binary.readU32(stscData, at: 12 + j * 12))
+                    stscEntries.append((fc, spc))
+                }
+
+                let sttsData = Data(sttsBox.payload)
+                guard sttsData.count >= 8 else { throw OQMError.patchFailed("Truncated stts box.") }
+                let sttsCount = Int(try MP4Binary.readU32(sttsData, at: 4))
+                guard sttsCount > 0, sttsData.count >= 8 + sttsCount * 8 else { throw OQMError.patchFailed("Truncated stts table.") }
+                var sttsEntries: [(count: Int, delta: UInt32)] = []
+                sttsEntries.reserveCapacity(sttsCount)
+                for j in 0..<sttsCount {
+                    let cnt = Int(try MP4Binary.readU32(sttsData, at: 8 + j * 8))
+                    let dlt = try MP4Binary.readU32(sttsData, at: 12 + j * 8)
+                    sttsEntries.append((cnt, dlt))
+                }
+
+                var stscIdx = 0
+                var sampleIdx = 0
+                var sttsIdx = 0
+                var sttsRem = sttsEntries[0].count
+                var currentDTS: UInt64 = 0
+
+                for cIdx in 0..<chunkCount {
+                    let chunkNum1 = cIdx + 1
+                    while stscIdx + 1 < stscEntries.count && stscEntries[stscIdx + 1].firstChunk <= chunkNum1 {
+                        stscIdx += 1
+                    }
+                    let spc = stscEntries[stscIdx].spc
+                    let origOff = offsets[cIdx]
+                    let dtsSec = Double(currentDTS) / Double(timescale)
+
+                    var chunkLen: UInt64 = 0
+                    if fixedSampleSize > 0 {
+                        chunkLen = UInt64(spc) * UInt64(fixedSampleSize)
+                    } else {
+                        guard sampleIdx + spc <= sampleCount else { throw OQMError.patchFailed("Sample index overflow during interleaving.") }
+                        for s in sampleIdx..<(sampleIdx + spc) {
+                            chunkLen += UInt64(try MP4Binary.readU32(stszData, at: 12 + s * 4))
+                        }
+                    }
+                    sampleIdx += spc
+
+                    var rem = spc
+                    while rem > 0 && sttsIdx < sttsEntries.count {
+                        let take = min(rem, sttsRem)
+                        currentDTS += UInt64(take) * UInt64(sttsEntries[sttsIdx].delta)
+                        rem -= take
+                        sttsRem -= take
+                        if sttsRem == 0 {
+                            sttsIdx += 1
+                            if sttsIdx < sttsEntries.count {
+                                sttsRem = sttsEntries[sttsIdx].count
+                            }
+                        }
+                    }
+
+                    if origOff < fileSize + 8 && !seenOffsets.contains(origOff) {
+                        seenOffsets.insert(origOff)
+                        uniqueChunks.append(InterleaveChunk(
+                            origOffset: origOff,
+                            length: chunkLen,
+                            dtsSec: dtsSec,
+                            isVideo: isVideoTrack,
+                            chunkIndex: cIdx
+                        ))
+                    }
+                }
             }
-            guard !trackTables.isEmpty else { throw OQMError.patchFailed("No track chunk offset tables found.") }
+            guard !trackTables.isEmpty, !uniqueChunks.isEmpty else {
+                throw OQMError.patchFailed("No track chunk offset tables found.")
+            }
+
+            uniqueChunks.sort { (a: InterleaveChunk, b: InterleaveChunk) -> Bool in
+                if a.dtsSec != b.dtsSec { return a.dtsSec < b.dtsSec }
+                if a.isVideo != b.isVideo { return !a.isVideo }
+                return a.chunkIndex < b.chunkIndex
+            }
+
+            let totalMdatPayload = uniqueChunks.reduce(UInt64(0)) { $0 + $1.length }
+            let mdatHeaderSize: UInt64 = (totalMdatPayload + 8 > 0xFFFF_FFFF) ? 16 : 8
 
             var moovData = root.serialize()
             var converged = false
             for _ in 0..<4 {
                 let candidateSize = UInt64(moovData.count)
-                var mappedStarts: [(origStart: UInt64, origEnd: UInt64, newStart: UInt64)] = []
-                var cursor = prefixSize + candidateSize
-                for b in bodyBoxes {
-                    mappedStarts.append((b.start, b.start + b.size, cursor))
-                    cursor += b.size
+                let mdatPayloadStart = prefixSize + candidateSize + otherBodySize + mdatHeaderSize
+                var offsetMap: [UInt64: UInt64] = [:]
+                offsetMap.reserveCapacity(uniqueChunks.count)
+                var cursor = mdatPayloadStart
+                for uc in uniqueChunks {
+                    offsetMap[uc.origOffset] = cursor
+                    cursor += uc.length
                 }
                 let silentPayloadStart = cursor + 8
 
@@ -279,10 +410,10 @@ enum SilentTailPatcher {
                         let newVal: UInt64
                         if orig >= fileSize + 8 {
                             newVal = silentPayloadStart + (orig - (fileSize + 8))
-                        } else if let seg = mappedStarts.first(where: { orig >= $0.origStart && orig < $0.origEnd }) {
-                            newVal = seg.newStart + (orig - seg.origStart)
+                        } else if let mapped = offsetMap[orig] {
+                            newVal = mapped
                         } else {
-                            throw OQMError.patchFailed("Chunk offset out of range during faststart relocation.")
+                            throw OQMError.patchFailed("Chunk offset not mapped during interleaving.")
                         }
                         if newVal > maxVal { maxVal = newVal }
                         remapped.append(newVal)
@@ -311,13 +442,22 @@ enum SilentTailPatcher {
                 try streamCopy(from: inHandle, to: outHandle, offset: box.start, length: box.size)
             }
             try outHandle.write(contentsOf: moovData)
-            for box in bodyBoxes {
-                if box.isZeroLength {
-                    guard box.size <= 0xFFFF_FFFF else { throw OQMError.patchFailed("Zero-length box > 4GB.") }
-                    try outHandle.write(contentsOf: MP4Binary.packU32(UInt32(box.size)))
-                    try streamCopy(from: inHandle, to: outHandle, offset: box.start + 4, length: box.size - 4)
-                } else {
-                    try streamCopy(from: inHandle, to: outHandle, offset: box.start, length: box.size)
+            for box in otherBodyBoxes {
+                try streamCopy(from: inHandle, to: outHandle, offset: box.start, length: box.size)
+            }
+            if mdatHeaderSize == 8 {
+                var mdatHdr = MP4Binary.packU32(UInt32(totalMdatPayload + 8))
+                mdatHdr.append(Data("mdat".utf8))
+                try outHandle.write(contentsOf: mdatHdr)
+            } else {
+                var mdatHdr = MP4Binary.packU32(1)
+                mdatHdr.append(Data("mdat".utf8))
+                mdatHdr.append(MP4Binary.packU64(totalMdatPayload + 16))
+                try outHandle.write(contentsOf: mdatHdr)
+            }
+            for uc in uniqueChunks {
+                if uc.length > 0 {
+                    try streamCopy(from: inHandle, to: outHandle, offset: uc.origOffset, length: uc.length)
                 }
             }
             var silence = Data(capacity: silentFrame.count * tailFrames)

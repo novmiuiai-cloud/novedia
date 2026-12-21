@@ -539,15 +539,6 @@ final class VideoEnhancer: @unchecked Sendable {
 
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             let group = DispatchGroup()
-            let interleaveCond = NSCondition()
-            var latestVideoPTS: Double = -1.0
-            var videoInterleaveDone = false
-            let signalVideoDone: () -> Void = {
-                interleaveCond.lock()
-                videoInterleaveDone = true
-                interleaveCond.broadcast()
-                interleaveCond.unlock()
-            }
             let videoQueue = DispatchQueue(label: "com.novmiui.novedia.video", qos: .userInitiated)
             let audioQueue = DispatchQueue(label: "com.novmiui.novedia.audio", qos: .userInitiated)
 
@@ -559,7 +550,6 @@ final class VideoEnhancer: @unchecked Sendable {
                     if self.waitIfPaused() {
                         videoFinished = true
                         writerVideoInput.markAsFinished()
-                        signalVideoDone()
                         reader.cancelReading()
                         group.leave()
                         return
@@ -570,7 +560,6 @@ final class VideoEnhancer: @unchecked Sendable {
                         self.setRenderingFrame(false)
                         videoFinished = true
                         writerVideoInput.markAsFinished()
-                        signalVideoDone()
                         group.leave()
                         return
                     }
@@ -634,10 +623,6 @@ final class VideoEnhancer: @unchecked Sendable {
                             let bounds = CGRect(x: 0, y: 0, width: targetWidth, height: targetHeight)
                             ciContext.render(ciImage.cropped(to: bounds), to: outBuf, bounds: bounds, colorSpace: nil)
                             adaptor.append(outBuf, withPresentationTime: pts)
-                            interleaveCond.lock()
-                            if ptsSec > latestVideoPTS { latestVideoPTS = ptsSec }
-                            interleaveCond.broadcast()
-                            interleaveCond.unlock()
                         }
                     }
 
@@ -666,24 +651,6 @@ final class VideoEnhancer: @unchecked Sendable {
                             return
                         }
 
-                        let audioPTS = CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(audioSample))
-                        if audioPTS.isFinite {
-                            while true {
-                                interleaveCond.lock()
-                                let ready = videoInterleaveDone || audioPTS <= latestVideoPTS + 0.12
-                                if !ready {
-                                    interleaveCond.wait(until: Date(timeIntervalSinceNow: 0.05))
-                                }
-                                interleaveCond.unlock()
-                                if ready { break }
-                                if self.waitIfPaused() {
-                                    audioFinished = true
-                                    wAudio.markAsFinished()
-                                    group.leave()
-                                    return
-                                }
-                            }
-                        }
                         wAudio.append(audioSample)
                     }
                 }
