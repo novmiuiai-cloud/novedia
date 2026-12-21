@@ -41,7 +41,7 @@ enum OutputVideoCodec: String, CaseIterable, Identifiable, Sendable {
     var subtitle: String {
         switch self {
         case .h264AntiLag:
-            return "Smooth TikTok playback • ~12 Mbps • 0.5s GOP (Recommended)"
+            return "Smooth TikTok playback • ~18 Mbps • 0.5s GOP (Recommended)"
         case .hevcMax:
             return "High-bitrate archive • ~24 Mbps • Max detail"
         }
@@ -56,7 +56,7 @@ enum OutputVideoCodec: String, CaseIterable, Identifiable, Sendable {
 
     var targetCeilingBps: Int {
         switch self {
-        case .h264AntiLag: return 12_000_000
+        case .h264AntiLag: return 18_000_000
         case .hevcMax: return 24_000_000
         }
     }
@@ -334,29 +334,29 @@ final class VideoEnhancer: @unchecked Sendable {
 
         let hlShadow = CIFilter.highlightShadowAdjust()
         hlShadow.inputImage = graded
-        hlShadow.highlightAmount = 0.92
-        hlShadow.shadowAmount = 0.06
+        hlShadow.highlightAmount = 0.82
+        hlShadow.shadowAmount = 0.10
         if let out = hlShadow.outputImage { graded = out }
 
         let curve = CIFilter.toneCurve()
         curve.inputImage = graded
         curve.point0 = CGPoint(x: 0.0, y: 0.0)
-        curve.point1 = CGPoint(x: 0.22, y: 0.165)
-        curve.point2 = CGPoint(x: 0.50, y: 0.515)
-        curve.point3 = CGPoint(x: 0.76, y: 0.825)
+        curve.point1 = CGPoint(x: 0.25, y: 0.22)
+        curve.point2 = CGPoint(x: 0.50, y: 0.50)
+        curve.point3 = CGPoint(x: 0.75, y: 0.77)
         curve.point4 = CGPoint(x: 1.0, y: 1.0)
         if let out = curve.outputImage { graded = out }
 
         let vibrance = CIFilter.vibrance()
         vibrance.inputImage = graded
-        vibrance.amount = 0.58
+        vibrance.amount = 0.55
         if let out = vibrance.outputImage { graded = out }
 
         let colorCtrl = CIFilter.colorControls()
         colorCtrl.inputImage = graded
-        colorCtrl.saturation = 1.24
-        colorCtrl.contrast = 1.13
-        colorCtrl.brightness = 0.0
+        colorCtrl.saturation = 1.22
+        colorCtrl.contrast = 1.06
+        colorCtrl.brightness = -0.005
         if let out = colorCtrl.outputImage { graded = out }
 
         return graded
@@ -602,16 +602,16 @@ final class VideoEnhancer: @unchecked Sendable {
 
                             let clarity = CIFilter.unsharpMask()
                             clarity.inputImage = ciImage.clampedToExtent()
-                            clarity.radius = 16.0
-                            clarity.intensity = 0.26
+                            clarity.radius = 14.0
+                            clarity.intensity = 0.16
                             if let out = clarity.outputImage?.cropped(to: srcExtent) {
                                 ciImage = out
                             }
 
                             let lumaSharp = CIFilter.sharpenLuminance()
                             lumaSharp.inputImage = ciImage.clampedToExtent()
-                            lumaSharp.radius = 1.15
-                            lumaSharp.sharpness = 0.48
+                            lumaSharp.radius = 0.90
+                            lumaSharp.sharpness = 0.30
                             if let out = lumaSharp.outputImage?.cropped(to: srcExtent) {
                                 ciImage = out
                             }
