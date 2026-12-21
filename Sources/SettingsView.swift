@@ -38,7 +38,7 @@ struct SettingsView: View {
                                     .padding(.horizontal, 7).padding(.vertical, 3)
                                     .background(Color.cyan.opacity(0.18)).foregroundStyle(.cyan).clipShape(Capsule())
                             }
-                            Text("Native iOS Video Enhancer • Metal, ANE & OQM")
+                            Text("Native iOS Video Enhancer • Metal GPU & OQM")
                                 .font(.caption).foregroundStyle(.secondary)
                             Text("Build \(appVersion) • iOS 16+")
                                 .font(.caption2.monospaced()).foregroundStyle(.white.opacity(0.45))
@@ -262,13 +262,8 @@ struct SettingsView: View {
                         )
                         SettingsDivider()
                         ContributorRow(
-                            icon: "wand.and.stars", tint: .green, name: "Real-ESRGAN (Xintao Wang)", badge: "BSD-3",
-                            role: "AI super-resolution model converted to CoreML FP16 for the Apple Neural Engine."
-                        )
-                        SettingsDivider()
-                        ContributorRow(
                             icon: "square.stack.3d.up.fill", tint: .blue, name: "Apple Native Frameworks", badge: "iOS SDK",
-                            role: "SwiftUI, AVFoundation, Core Image, Metal GPU, CoreML, Vision, Security Keychain, and Core Text."
+                            role: "SwiftUI, AVFoundation, Core Image, Metal GPU, Security Keychain, and Core Text."
                         )
                         SettingsDivider()
                         ContributorRow(

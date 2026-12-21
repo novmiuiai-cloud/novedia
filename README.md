@@ -13,7 +13,7 @@ Native iOS video enhancer with **Anti-Compression Method (OQM Silent-Tail, MIT)*
 - **HEVC Max:** High-bitrate archive (`~24 Mbps`) for maximum raw detail.
 
 ## Key Features
-- **Fast (GPU)** & **AI Repair (CoreML Real-ESRGAN)** modes with punchy HD color grading and anti-glitter edge processing.
+- **GPU Metal Engine:** Single unified hardware-accelerated Metal pipeline with punchy HD color grading and anti-glitter edge sharpening.
 - **Raw Original Import:** Reads full-quality original videos from iOS Photos (`PHPickerViewController .current`) and Files without silent iOS re-compression.
 - **Anti-Compression Method (OQM Silent-Tail • MIT):** Binary MP4 patch preserving quality without re-encoding.
 - **Direct Upload (Zernio API BYOK):** Streams directly from temporary storage to TikTok (Draft / Public / Private) with your personal API key stored securely in iOS Keychain.

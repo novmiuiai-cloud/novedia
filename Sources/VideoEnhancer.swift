@@ -6,15 +6,8 @@ import CoreGraphics
 import CoreText
 import ImageIO
 import Metal
-import CoreML
-import Vision
 import UIKit
 
-enum EnhancementMode: String, CaseIterable, Identifiable {
-    case fastGPU = "Fast (GPU)"
-    case aiRepair = "AI Repair"
-    var id: String { rawValue }
-}
 
 enum OutputVideoCodec: String, CaseIterable, Identifiable, Sendable {
     case h264AntiLag = "h264"
@@ -99,7 +92,6 @@ enum EnhancerError: LocalizedError {
 final class VideoEnhancer: @unchecked Sendable {
     private let ciContext: CIContext
     private var isCancelled = false
-    private var visionModel: VNCoreMLModel?
     private let pauseCondition = NSCondition()
     private var isPausedForBackground = false
     private var isRenderingFrame = false
@@ -118,19 +110,8 @@ final class VideoEnhancer: @unchecked Sendable {
             self.ciContext = CIContext(options: options)
         }
 
-        if let modelURL = Bundle.main.url(forResource: "RealESRGAN", withExtension: "mlmodelc") {
-            let config = MLModelConfiguration()
-            config.computeUnits = .all
-            if let mlModel = try? MLModel(contentsOf: modelURL, configuration: config),
-               let vnModel = try? VNCoreMLModel(for: mlModel) {
-                self.visionModel = vnModel
-            }
-        }
     }
 
-    var hasCoreMLModel: Bool {
-        visionModel != nil
-    }
 
     func cancel() {
         pauseCondition.lock()
@@ -393,75 +374,11 @@ final class VideoEnhancer: @unchecked Sendable {
         return moved.composited(over: image)
     }
 
-    private func runSingleTile(_ tile: CIImage) -> CIImage? {
-        guard let visionModel else { return nil }
-        let normalized = tile.transformed(by: CGAffineTransform(translationX: -tile.extent.origin.x, y: -tile.extent.origin.y))
-        let rect = CGRect(origin: .zero, size: normalized.extent.size)
-        let srgb = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
-        guard let cgImg = ciContext.createCGImage(normalized, from: rect, format: .RGBA8, colorSpace: srgb) else {
-            return nil
-        }
-        let handler = VNImageRequestHandler(cgImage: cgImg, options: [:])
-        let request = VNCoreMLRequest(model: visionModel)
-        request.imageCropAndScaleOption = .scaleFill
-        try? handler.perform([request])
-        if let result = request.results?.first as? VNPixelBufferObservation {
-            return CIImage(cvPixelBuffer: result.pixelBuffer, options: [.colorSpace: NSNull()])
-        }
-        return nil
-    }
 
-    private func runSmartTiledAI(on image: CIImage, targetWidth: Int, targetHeight: Int) -> CIImage? {
-        guard visionModel != nil else { return nil }
-        let ext = image.extent
-        let tw = CGFloat(targetWidth)
-        let th = CGFloat(targetHeight)
-
-        if ext.height >= ext.width {
-            let halfH = ext.height / 2.0
-            let bottomRect = CGRect(x: ext.minX, y: ext.minY, width: ext.width, height: halfH)
-            let topRect = CGRect(x: ext.minX, y: ext.minY + halfH, width: ext.width, height: ext.height - halfH)
-
-            guard let aiBottom = runSingleTile(image.cropped(to: bottomRect)),
-                  let aiTop = runSingleTile(image.cropped(to: topRect)) else { return nil }
-
-            let halfTargetH = th / 2.0
-            let scaledBottom = aiBottom.transformed(by: CGAffineTransform(
-                scaleX: tw / max(1, aiBottom.extent.width),
-                y: halfTargetH / max(1, aiBottom.extent.height)
-            ))
-            let scaledTop = aiTop.transformed(by: CGAffineTransform(
-                scaleX: tw / max(1, aiTop.extent.width),
-                y: (th - halfTargetH) / max(1, aiTop.extent.height)
-            )).transformed(by: CGAffineTransform(translationX: 0, y: halfTargetH))
-
-            return scaledTop.composited(over: scaledBottom)
-        } else {
-            let halfW = ext.width / 2.0
-            let leftRect = CGRect(x: ext.minX, y: ext.minY, width: halfW, height: ext.height)
-            let rightRect = CGRect(x: ext.minX + halfW, y: ext.minY, width: ext.width - halfW, height: ext.height)
-
-            guard let aiLeft = runSingleTile(image.cropped(to: leftRect)),
-                  let aiRight = runSingleTile(image.cropped(to: rightRect)) else { return nil }
-
-            let halfTargetW = tw / 2.0
-            let scaledLeft = aiLeft.transformed(by: CGAffineTransform(
-                scaleX: halfTargetW / max(1, aiLeft.extent.width),
-                y: th / max(1, aiLeft.extent.height)
-            ))
-            let scaledRight = aiRight.transformed(by: CGAffineTransform(
-                scaleX: (tw - halfTargetW) / max(1, aiRight.extent.width),
-                y: th / max(1, aiRight.extent.height)
-            )).transformed(by: CGAffineTransform(translationX: halfTargetW, y: 0))
-
-            return scaledRight.composited(over: scaledLeft)
-        }
-    }
 
     func enhance(
         inputURL: URL,
         outputURL: URL,
-        mode: EnhancementMode,
         codec: OutputVideoCodec = .h264AntiLag,
         onProgress: @escaping @Sendable (Double, Int, Int) -> Void,
         onLog: @escaping @Sendable (String) -> Void
@@ -505,15 +422,7 @@ final class VideoEnhancer: @unchecked Sendable {
         let gopKeyFrameInterval = max(24, Int((effectiveFPS * 2.0).rounded()))
         let watermarkCI = makeWatermarkImage()
         onLog("> Target: \(targetWidth)×\(targetHeight) • \(codec.shortLabel) \(targetBitrate / 1_000_000) Mbps • GOP 2s")
-        if mode == .aiRepair {
-            if hasCoreMLModel {
-                onLog("> Engine: CoreML Real-ESRGAN v3 [ANE OK]")
-            } else {
-                onLog("> Engine: AI Multi-Pass Detail [Metal Pro]")
-            }
-        } else {
-            onLog("> Engine: Fast GPU Metal [OK]")
-        }
+        onLog("> Engine: Metal GPU [OK]")
         onLog("> Audio: \(audioTrack != nil ? "AAC 192kbps Stereo [SYNC]" : "No Audio")")
         onLog("> Starting render (\(estTotalFrames) frames)...")
 
@@ -653,76 +562,6 @@ final class VideoEnhancer: @unchecked Sendable {
                             }
                         }
 
-                        if mode == .aiRepair {
-                            if let aiOut = self.runSmartTiledAI(on: ciImage, targetWidth: targetWidth, targetHeight: targetHeight) {
-                                var baseImg = ciImage
-
-                                let preClean = CIFilter.noiseReduction()
-                                preClean.inputImage = baseImg
-                                preClean.noiseLevel = 0.008
-                                preClean.sharpness = 0.35
-                                if let out = preClean.outputImage { baseImg = out }
-
-                                if needsScale {
-                                    let lanczos = CIFilter.lanczosScaleTransform()
-                                    lanczos.inputImage = baseImg
-                                    lanczos.scale = Float(scaleFactor)
-                                    lanczos.aspectRatio = 1.0
-                                    if let out = lanczos.outputImage { baseImg = out }
-                                }
-                                baseImg = self.alignToTarget(baseImg, width: targetWidth, height: targetHeight)
-                                let aiAligned = self.alignToTarget(aiOut, width: targetWidth, height: targetHeight)
-
-                                let lumaBlend = CIFilter.luminosityBlendMode()
-                                lumaBlend.inputImage = aiAligned
-                                lumaBlend.backgroundImage = baseImg
-                                let colorLockedAI = lumaBlend.outputImage ?? aiAligned
-
-                                // Video resolusi rendah: restorasi AI kuat (0.62); video native 1080p: jaga tekstur mikro asli (0.22)
-                                let aiWeight: Float = shortSide < 900.0 ? 0.62 : 0.22
-                                let blend = CIFilter.dissolveTransition()
-                                blend.inputImage = baseImg
-                                blend.targetImage = colorLockedAI
-                                blend.time = aiWeight
-                                ciImage = blend.outputImage ?? baseImg
-
-                                let microDetail = CIFilter.sharpenLuminance()
-                                microDetail.inputImage = ciImage
-                                microDetail.sharpness = 0.30
-                                microDetail.radius = 0.65
-                                if let out = microDetail.outputImage { ciImage = out }
-
-                                let crispEdge = CIFilter.unsharpMask()
-                                crispEdge.inputImage = ciImage
-                                crispEdge.radius = 0.80
-                                crispEdge.intensity = 0.56
-                                if let out = crispEdge.outputImage { ciImage = out }
-
-                                ciImage = self.applyPunchyHDGrade(to: ciImage)
-                            } else {
-                                let denoise = CIFilter.noiseReduction()
-                                denoise.inputImage = ciImage
-                                denoise.noiseLevel = 0.016
-                                denoise.sharpness = 0.25
-                                if let out = denoise.outputImage { ciImage = out }
-
-                                if needsScale {
-                                    let lanczos = CIFilter.lanczosScaleTransform()
-                                    lanczos.inputImage = ciImage
-                                    lanczos.scale = Float(scaleFactor)
-                                    lanczos.aspectRatio = 1.0
-                                    if let out = lanczos.outputImage { ciImage = out }
-                                }
-
-                                let unsharp = CIFilter.unsharpMask()
-                                unsharp.inputImage = ciImage
-                                unsharp.radius = 0.85
-                                unsharp.intensity = 0.44
-                                if let out = unsharp.outputImage { ciImage = out }
-
-                                ciImage = self.applyPunchyHDGrade(to: ciImage)
-                            }
-                        } else {
                             let denoise = CIFilter.noiseReduction()
                             denoise.inputImage = ciImage
                             denoise.noiseLevel = 0.015
@@ -744,7 +583,7 @@ final class VideoEnhancer: @unchecked Sendable {
                             if let out = unsharp.outputImage { ciImage = out }
 
                             ciImage = self.applyPunchyHDGrade(to: ciImage)
-                        }
+                        
 
                         if let watermarkCI {
                             ciImage = self.applyDiagonalWatermark(

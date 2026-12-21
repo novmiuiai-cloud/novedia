@@ -305,7 +305,6 @@ private struct EnhanceHomeView: View {
     @State private var inputURL: URL?
     @State private var outputURL: URL?
     @State private var outputIsOQM = false
-    @State private var selectedMode: EnhancementMode = .aiRepair
     @State private var enableOQM = true
     @State private var isProcessing = false
     @State private var isUploading = false
@@ -346,12 +345,6 @@ private struct EnhanceHomeView: View {
                         .font(.caption2.monospaced()).tracking(1.4).foregroundStyle(.secondary)
                 }
                 .padding(.top, 4)
-
-                Picker("Mode", selection: $selectedMode) {
-                    ForEach(EnhancementMode.allCases) { mode in Text(mode.rawValue).tag(mode) }
-                }
-                .pickerStyle(.segmented)
-                .disabled(isBusy)
 
                 HStack {
                     Text("Anti-compression method")
@@ -404,7 +397,7 @@ private struct EnhanceHomeView: View {
                                         Text(
                                             isUploading
                                             ? "ZERNIO DIRECT • \(zernio.selectedAccount?.handleLabel ?? "TIKTOK")"
-                                            : "\(selectedMode == .aiRepair ? "AI REPAIR" : "FAST GPU") • \(activeCodec.shortLabel)\(totalFrames > 0 ? " • \(currentFrame)/\(totalFrames)" : "")"
+                                            : "METAL GPU • \(activeCodec.shortLabel)\(totalFrames > 0 ? " • \(currentFrame)/\(totalFrames)" : "")"
                                         )
                                         .font(.system(size: 10, weight: .medium, design: .monospaced))
                                         .foregroundStyle(.secondary)
@@ -543,15 +536,13 @@ private struct EnhanceHomeView: View {
                             VStack(spacing: 8) {
                                 Button { startEnhance(url: inputURL) } label: {
                                     Label(
-                                        enableOQM
-                                        ? (selectedMode == .aiRepair ? "Enhance + OQM (AI)" : "Enhance + OQM (GPU)")
-                                        : (selectedMode == .aiRepair ? "Enhance (AI Repair)" : "Enhance (Fast GPU)"),
-                                        systemImage: selectedMode == .aiRepair ? "sparkles" : "bolt.fill"
+                                        enableOQM ? "Enhance + OQM" : "Enhance Video",
+                                        systemImage: "sparkles"
                                     )
                                     .font(.headline)
                                     .frame(maxWidth: .infinity)
                                     .padding(.vertical, 14)
-                                    .background(selectedMode == .aiRepair ? Color.green : Color.cyan)
+                                    .background(Color.cyan)
                                     .foregroundStyle(.black)
                                     .clipShape(RoundedRectangle(cornerRadius: 12))
                                 }
@@ -646,7 +637,7 @@ private struct EnhanceHomeView: View {
     }
 
     private func lineColor(for line: String) -> Color {
-        if line.contains("[OK]") || line.contains("[ANE OK]") || line.contains("[SYNC]") || line.contains("[OQM OK]") || line.contains("[UPLOAD OK]") || line.contains("READY") { return .green }
+        if line.contains("[OK]") || line.contains("[SYNC]") || line.contains("[OQM OK]") || line.contains("[UPLOAD OK]") || line.contains("READY") { return .green }
         if line.contains("ERROR") || line.contains("Failed") { return .red }
         if line.contains("WARN") { return .yellow }
         if line.contains("Engine:") || line.contains("Target:") || line.contains("OQM:") || line.contains("Zernio:") || line.contains("Input:") || line.contains("Output:") { return .cyan }
@@ -737,9 +728,9 @@ private struct EnhanceHomeView: View {
         totalFrames = 0
         outputURL = nil
         outputIsOQM = false
-        statusTitle = selectedMode == .aiRepair ? "Enhancing details (AI Repair)..." : "Enhancing video (Fast GPU)..."
+        statusTitle = "Enhancing video (Metal GPU)..."
         appendLog("> --------------------------------")
-        appendLog("> Mode: \(selectedMode.rawValue) • \(activeCodec.shortLabel)\(runOQM ? " + OQM" : "")")
+        appendLog("> Engine: Metal GPU • \(activeCodec.shortLabel)\(runOQM ? " + OQM" : "")")
 
         if let prevOut = prevOut { try? FileManager.default.removeItem(at: prevOut) }
         let stamp = timestampTag()
@@ -751,7 +742,6 @@ private struct EnhanceHomeView: View {
                 try await enhancer.enhance(
                     inputURL: url,
                     outputURL: stageOut,
-                    mode: selectedMode,
                     codec: activeCodec,
                     onProgress: { p, cur, tot in
                         Task { @MainActor in
