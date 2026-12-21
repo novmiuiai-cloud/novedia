@@ -482,6 +482,7 @@ final class VideoEnhancer: @unchecked Sendable {
         let writerVideoInput = AVAssetWriterInput(mediaType: .video, outputSettings: writerVideoSettings)
         writerVideoInput.transform = .identity
         writerVideoInput.expectsMediaDataInRealTime = false
+        writerVideoInput.preferredMediaChunkDuration = CMTime(value: 1, timescale: 5)
 
         let pixelBufferAttrs: [String: Any] = [
             kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
@@ -520,6 +521,7 @@ final class VideoEnhancer: @unchecked Sendable {
             ]
             let wAudio = AVAssetWriterInput(mediaType: .audio, outputSettings: audioWriteSettings)
             wAudio.expectsMediaDataInRealTime = false
+            wAudio.preferredMediaChunkDuration = CMTime(value: 1, timescale: 5)
             if writer.canAdd(wAudio) {
                 writer.add(wAudio)
                 writerAudioInput = wAudio
@@ -537,6 +539,15 @@ final class VideoEnhancer: @unchecked Sendable {
 
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             let group = DispatchGroup()
+            let interleaveCond = NSCondition()
+            var latestVideoPTS: Double = -1.0
+            var videoInterleaveDone = false
+            let signalVideoDone: () -> Void = {
+                interleaveCond.lock()
+                videoInterleaveDone = true
+                interleaveCond.broadcast()
+                interleaveCond.unlock()
+            }
             let videoQueue = DispatchQueue(label: "com.novmiui.novedia.video", qos: .userInitiated)
             let audioQueue = DispatchQueue(label: "com.novmiui.novedia.audio", qos: .userInitiated)
 
@@ -548,6 +559,7 @@ final class VideoEnhancer: @unchecked Sendable {
                     if self.waitIfPaused() {
                         videoFinished = true
                         writerVideoInput.markAsFinished()
+                        signalVideoDone()
                         reader.cancelReading()
                         group.leave()
                         return
@@ -558,6 +570,7 @@ final class VideoEnhancer: @unchecked Sendable {
                         self.setRenderingFrame(false)
                         videoFinished = true
                         writerVideoInput.markAsFinished()
+                        signalVideoDone()
                         group.leave()
                         return
                     }
@@ -621,6 +634,10 @@ final class VideoEnhancer: @unchecked Sendable {
                             let bounds = CGRect(x: 0, y: 0, width: targetWidth, height: targetHeight)
                             ciContext.render(ciImage.cropped(to: bounds), to: outBuf, bounds: bounds, colorSpace: nil)
                             adaptor.append(outBuf, withPresentationTime: pts)
+                            interleaveCond.lock()
+                            if ptsSec > latestVideoPTS { latestVideoPTS = ptsSec }
+                            interleaveCond.broadcast()
+                            interleaveCond.unlock()
                         }
                     }
 
@@ -649,6 +666,24 @@ final class VideoEnhancer: @unchecked Sendable {
                             return
                         }
 
+                        let audioPTS = CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(audioSample))
+                        if audioPTS.isFinite {
+                            while true {
+                                interleaveCond.lock()
+                                let ready = videoInterleaveDone || audioPTS <= latestVideoPTS + 0.12
+                                if !ready {
+                                    interleaveCond.wait(until: Date(timeIntervalSinceNow: 0.05))
+                                }
+                                interleaveCond.unlock()
+                                if ready { break }
+                                if self.waitIfPaused() {
+                                    audioFinished = true
+                                    wAudio.markAsFinished()
+                                    group.leave()
+                                    return
+                                }
+                            }
+                        }
                         wAudio.append(audioSample)
                     }
                 }
