@@ -463,7 +463,7 @@ final class VideoEnhancer: @unchecked Sendable {
         ]
         if codec == .h264AntiLag {
             compressionProps[AVVideoProfileLevelKey] = AVVideoProfileLevelH264HighAutoLevel
-            compressionProps[AVVideoAllowFrameReorderingKey] = true
+            compressionProps[AVVideoAllowFrameReorderingKey] = false
         }
         let writerVideoSettings: [String: Any] = [
             AVVideoCodecKey: codec.avCodecType,
