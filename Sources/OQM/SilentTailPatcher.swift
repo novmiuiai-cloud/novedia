@@ -233,7 +233,18 @@ enum SilentTailPatcher {
             let prefixBoxes = top.filter { $0.type == "ftyp" }
             let bodyBoxes = top.filter { $0.start != moovInfo.start && $0.type != "ftyp" }
             let otherBodyBoxes = bodyBoxes.filter { $0.type != "mdat" && $0.type != "free" && $0.type != "wide" }
-            let prefixSize = prefixBoxes.reduce(UInt64(0)) { $0 + $1.size }
+            let isHEVC = (moovRaw.range(of: Data("hvc1".utf8)) != nil) || (moovRaw.range(of: Data("hev1".utf8)) != nil)
+            var customFtypData: Data? = nil
+            if !isHEVC {
+                var ftypPayload = Data("isom".utf8)
+                ftypPayload.append(MP4Binary.packU32(512))
+                ftypPayload.append(Data("isom".utf8))
+                ftypPayload.append(Data("iso2".utf8))
+                ftypPayload.append(Data("avc1".utf8))
+                ftypPayload.append(Data("mp41".utf8))
+                customFtypData = MP4Box(type: "ftyp", payload: ftypPayload).serialize()
+            }
+            let prefixSize: UInt64 = customFtypData.map { UInt64($0.count) } ?? prefixBoxes.reduce(UInt64(0)) { $0 + $1.size }
             let otherBodySize = otherBodyBoxes.reduce(UInt64(0)) { $0 + $1.size }
 
             struct InterleaveChunk {
@@ -385,7 +396,8 @@ enum SilentTailPatcher {
                 return a.chunkIndex < b.chunkIndex
             }
 
-            let totalMdatPayload = uniqueChunks.reduce(UInt64(0)) { $0 + $1.length }
+            let silentByteLen = UInt64(silentFrame.count * tailFrames)
+            let totalMdatPayload = uniqueChunks.reduce(UInt64(0)) { $0 + $1.length } + silentByteLen
             let mdatHeaderSize: UInt64 = (totalMdatPayload + 8 > 0xFFFF_FFFF) ? 16 : 8
 
             var moovData = root.serialize()
@@ -400,7 +412,7 @@ enum SilentTailPatcher {
                     offsetMap[uc.origOffset] = cursor
                     cursor += uc.length
                 }
-                let silentPayloadStart = cursor + 8
+                let silentPayloadStart = cursor
 
                 for entry in trackTables {
                     var remapped: [UInt64] = []
@@ -438,8 +450,12 @@ enum SilentTailPatcher {
             }
             guard converged else { throw OQMError.patchFailed("Faststart moov size failed to converge.") }
 
-            for box in prefixBoxes {
-                try streamCopy(from: inHandle, to: outHandle, offset: box.start, length: box.size)
+            if let ftypOut = customFtypData {
+                try outHandle.write(contentsOf: ftypOut)
+            } else {
+                for box in prefixBoxes {
+                    try streamCopy(from: inHandle, to: outHandle, offset: box.start, length: box.size)
+                }
             }
             try outHandle.write(contentsOf: moovData)
             for box in otherBodyBoxes {
@@ -462,7 +478,7 @@ enum SilentTailPatcher {
             }
             var silence = Data(capacity: silentFrame.count * tailFrames)
             for _ in 0..<tailFrames { silence.append(silentFrame) }
-            try outHandle.write(contentsOf: MP4Box(type: "mdat", payload: silence).serialize())
+            try outHandle.write(contentsOf: silence)
         }
 
         let outAttrs = try? FileManager.default.attributesOfItem(atPath: outputURL.path)

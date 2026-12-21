@@ -41,7 +41,7 @@ enum OutputVideoCodec: String, CaseIterable, Identifiable, Sendable {
     var subtitle: String {
         switch self {
         case .h264AntiLag:
-            return "Smooth TikTok playback • ~12 Mbps • 2s GOP (Recommended)"
+            return "Smooth TikTok playback • ~12 Mbps • 0.5s GOP (Recommended)"
         case .hevcMax:
             return "High-bitrate archive • ~24 Mbps • Max detail"
         }
@@ -434,10 +434,11 @@ final class VideoEnhancer: @unchecked Sendable {
         let maxBudgetBps = Int((95.0 * 8.0 * 1024.0 * 1024.0) / durationSec)
         let targetBitrate = min(codec.targetCeilingBps, max(4_000_000, maxBudgetBps))
         let effectiveFPS = min(60.0, max(24.0, nominalFPS > 0 ? nominalFPS : 30.0))
-        let gopSeconds: Double = 2.0
-        let gopKeyFrameInterval = max(24, Int((effectiveFPS * gopSeconds).rounded()))
+        let gopSeconds: Double = (codec == .h264AntiLag) ? 0.5 : 2.0
+        let gopLabel: String = (codec == .h264AntiLag) ? "0.5s" : "2s"
+        let gopKeyFrameInterval = max(12, Int((effectiveFPS * gopSeconds).rounded()))
         let watermarkCI = makeWatermarkImage()
-        onLog("> Target: \(targetWidth)×\(targetHeight) • \(codec.shortLabel) \(targetBitrate / 1_000_000) Mbps • GOP 2s")
+        onLog("> Target: \(targetWidth)×\(targetHeight) • \(codec.shortLabel) \(targetBitrate / 1_000_000) Mbps • GOP \(gopLabel)")
         onLog("> Engine: Metal GPU [OK]")
         onLog("> Audio: \(audioTrack != nil ? "AAC 192kbps Stereo [SYNC]" : "No Audio")")
         onLog("> Starting render (\(estTotalFrames) frames)...")
@@ -463,8 +464,8 @@ final class VideoEnhancer: @unchecked Sendable {
             AVVideoMaxKeyFrameIntervalDurationKey: gopSeconds
         ]
         if codec == .h264AntiLag {
-            compressionProps[AVVideoProfileLevelKey] = AVVideoProfileLevelH264HighAutoLevel
-            compressionProps[AVVideoAllowFrameReorderingKey] = true
+            compressionProps[AVVideoProfileLevelKey] = AVVideoProfileLevelH264MainAutoLevel
+            compressionProps[AVVideoAllowFrameReorderingKey] = false
             compressionProps[AVVideoExpectedSourceFrameRateKey] = max(1, Int(effectiveFPS.rounded()))
             compressionProps[AVVideoH264EntropyModeKey] = AVVideoH264EntropyModeCABAC
         }
