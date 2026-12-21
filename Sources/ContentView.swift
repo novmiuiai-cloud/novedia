@@ -340,7 +340,7 @@ private struct EnhanceHomeView: View {
                                 endPoint: .trailing
                             )
                         )
-                    Text("NOVEDIA V4.5")
+                    Text("NOVEDIA ENGINE \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "4.5")")
                         .font(.caption2.monospaced()).tracking(1.4).foregroundStyle(.secondary)
                 }
                 .padding(.top, 4)
@@ -374,6 +374,7 @@ private struct EnhanceHomeView: View {
                         .clipShape(RoundedRectangle(cornerRadius: 14))
                     }
                     .disabled(isBusy)
+                    .padding(.top, 10)
 
                     // Codec Checkbox: Checked = H.264 Anti-Lag, Unchecked = HEVC Max
                     Button {
@@ -402,7 +403,7 @@ private struct EnhanceHomeView: View {
                     .buttonStyle(.plain)
                     .disabled(isBusy)
 
-// Slot Progres & Aksi Statis di Atas Log (Tinggi Terkunci 124pt)
+// Slot Progres & Aksi Statis di Atas Log (Tinggi Terkunci 112pt)
                     ZStack {
                         if isBusy {
                             VStack(spacing: 10) {
@@ -555,35 +556,23 @@ private struct EnhanceHomeView: View {
                                 }
                             }
                             .padding(.horizontal, 12)
-                        } else if let inputURL {
-                            VStack(spacing: 8) {
-                                Button { startEnhance(url: inputURL) } label: {
-                                    Label(
-                                        "Enhance Video",
-                                        systemImage: "sparkles"
-                                    )
-                                    .font(.headline)
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 14)
-                                    .background(Color.cyan)
-                                    .foregroundStyle(.black)
-                                    .clipShape(RoundedRectangle(cornerRadius: 12))
-                                }
-                                Text("Codec: \(activeCodec.title) • Ready to process")
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                            }
-                            .padding(.horizontal, 12)
                         } else {
-                            VStack(spacing: 6) {
-                                HStack(spacing: 8) {
-                                    Image(systemName: "film.stack")
-                                        .foregroundStyle(.cyan.opacity(0.8))
-                                    Text("Ready")
-                                        .font(.subheadline.weight(.semibold))
-                                        .foregroundStyle(.white.opacity(0.85))
+                            VStack(spacing: 8) {
+                                Button {
+                                    if let url = inputURL {
+                                        startEnhance(url: url)
+                                    }
+                                } label: {
+                                    Label("Enhance Video", systemImage: "sparkles")
+                                        .font(.headline)
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.vertical, 13)
+                                        .background(inputURL != nil ? Color.cyan : Color.cyan.opacity(0.28))
+                                        .foregroundStyle(inputURL != nil ? .black : .white.opacity(0.55))
+                                        .clipShape(RoundedRectangle(cornerRadius: 12))
                                 }
-                                Text("Tap Select Video above to get started")
+                                .disabled(inputURL == nil)
+                                Text(inputURL != nil ? "Ready to process" : "Tap Select Video")
                                     .font(.caption2)
                                     .foregroundStyle(.secondary)
                             }
@@ -591,7 +580,7 @@ private struct EnhanceHomeView: View {
                         }
                     }
                     .frame(maxWidth: .infinity)
-                    .frame(height: 124)
+                    .frame(height: 112)
                     .background(Color.white.opacity(0.05))
                     .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.white.opacity(0.22), lineWidth: 1))
                     .clipShape(RoundedRectangle(cornerRadius: 16))
