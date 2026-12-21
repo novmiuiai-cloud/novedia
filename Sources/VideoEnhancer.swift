@@ -332,25 +332,31 @@ final class VideoEnhancer: @unchecked Sendable {
     private func applyPunchyHDGrade(to image: CIImage) -> CIImage {
         var graded = image
 
+        let hlShadow = CIFilter.highlightShadowAdjust()
+        hlShadow.inputImage = graded
+        hlShadow.highlightAmount = 0.92
+        hlShadow.shadowAmount = 0.06
+        if let out = hlShadow.outputImage { graded = out }
+
         let curve = CIFilter.toneCurve()
         curve.inputImage = graded
         curve.point0 = CGPoint(x: 0.0, y: 0.0)
-        curve.point1 = CGPoint(x: 0.24, y: 0.205)
-        curve.point2 = CGPoint(x: 0.50, y: 0.505)
-        curve.point3 = CGPoint(x: 0.76, y: 0.79)
+        curve.point1 = CGPoint(x: 0.22, y: 0.165)
+        curve.point2 = CGPoint(x: 0.50, y: 0.515)
+        curve.point3 = CGPoint(x: 0.76, y: 0.825)
         curve.point4 = CGPoint(x: 1.0, y: 1.0)
         if let out = curve.outputImage { graded = out }
 
         let vibrance = CIFilter.vibrance()
         vibrance.inputImage = graded
-        vibrance.amount = 0.34
+        vibrance.amount = 0.58
         if let out = vibrance.outputImage { graded = out }
 
         let colorCtrl = CIFilter.colorControls()
         colorCtrl.inputImage = graded
-        colorCtrl.saturation = 1.14
-        colorCtrl.contrast = 1.08
-        colorCtrl.brightness = -0.005
+        colorCtrl.saturation = 1.24
+        colorCtrl.contrast = 1.13
+        colorCtrl.brightness = 0.0
         if let out = colorCtrl.outputImage { graded = out }
 
         return graded
@@ -584,12 +590,6 @@ final class VideoEnhancer: @unchecked Sendable {
                             }
                         }
 
-                            let denoise = CIFilter.noiseReduction()
-                            denoise.inputImage = ciImage
-                            denoise.noiseLevel = 0.015
-                            denoise.sharpness = 0.25
-                            if let out = denoise.outputImage { ciImage = out }
-
                             if needsScale {
                                 let lanczos = CIFilter.lanczosScaleTransform()
                                 lanczos.inputImage = ciImage
@@ -598,11 +598,23 @@ final class VideoEnhancer: @unchecked Sendable {
                                 if let out = lanczos.outputImage { ciImage = out }
                             }
 
-                            let unsharp = CIFilter.unsharpMask()
-                            unsharp.inputImage = ciImage
-                            unsharp.radius = 0.85
-                            unsharp.intensity = 0.42
-                            if let out = unsharp.outputImage { ciImage = out }
+                            let srcExtent = ciImage.extent
+
+                            let clarity = CIFilter.unsharpMask()
+                            clarity.inputImage = ciImage.clampedToExtent()
+                            clarity.radius = 16.0
+                            clarity.intensity = 0.26
+                            if let out = clarity.outputImage?.cropped(to: srcExtent) {
+                                ciImage = out
+                            }
+
+                            let lumaSharp = CIFilter.sharpenLuminance()
+                            lumaSharp.inputImage = ciImage.clampedToExtent()
+                            lumaSharp.radius = 1.15
+                            lumaSharp.sharpness = 0.48
+                            if let out = lumaSharp.outputImage?.cropped(to: srcExtent) {
+                                ciImage = out
+                            }
 
                             ciImage = self.applyPunchyHDGrade(to: ciImage)
                         
