@@ -227,8 +227,8 @@ struct SettingsView: View {
                             get: { gemini.selectedModel },
                             set: { gemini.setModel($0) }
                         )) {
-                            ForEach(GeminiStore.availableModels, id: \.self) { model in
-                                Text(model).tag(model)
+                            ForEach(gemini.availableModels, id: \.self) { model in
+                                Text(model == "auto" ? "Auto (Latest Flash)" : model).tag(model)
                             }
                         }
                         .pickerStyle(.menu)
@@ -364,15 +364,17 @@ struct SettingsView: View {
         isTestingGemini = true
         geminiStatus = nil
         geminiStatusIsError = false
-        let model = gemini.selectedModel
         Task {
             do {
-                let reply = try await GeminiCaptioner.testConnection(apiKey: trimmed, model: model)
-                let clean = reply.trimmingCharacters(in: .whitespacesAndNewlines)
+                let models = try await GeminiCaptioner.fetchAvailableModels(apiKey: trimmed)
+                guard let top = models.first else {
+                    throw GeminiCaptionError.httpError(404, "No compatible Gemini models found.")
+                }
                 await MainActor.run {
                     gemini.saveAPIKey(trimmed)
+                    gemini.updateAvailableModels(models)
                     geminiKeyInput = trimmed
-                    geminiStatus = clean.isEmpty ? "Connected (\(model))" : "Connected (\(model)) • \(clean)"
+                    geminiStatus = "Connected • \(models.count) models (Auto: \(top))"
                     geminiStatusIsError = false
                     isTestingGemini = false
                 }

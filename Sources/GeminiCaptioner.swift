@@ -52,15 +52,17 @@ private enum GeminiKeychain {
 final class GeminiStore: ObservableObject {
     private static let apiKeyAccount = "gemini_api_key"
     private static let modelDefaultsKey = "novedia_gemini_model"
-    static let defaultModel = "gemini-2.5-flash"
-    static let availableModels: [String] = [
-        "gemini-2.5-flash",
-        "gemini-2.5-flash-lite",
-        "gemini-2.0-flash"
+    private static let modelsCacheKey = "novedia_gemini_models"
+    static let defaultModel = "auto"
+    static let fallbackModels: [String] = [
+        "auto",
+        "gemini-3.8-flash",
+        "gemini-flash-latest"
     ]
 
     @Published var apiKey: String = ""
     @Published var selectedModel: String = GeminiStore.defaultModel
+    @Published var availableModels: [String] = GeminiStore.fallbackModels
 
     var isConfigured: Bool {
         !apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -68,26 +70,50 @@ final class GeminiStore: ObservableObject {
 
     init() {
         self.apiKey = GeminiKeychain.read(account: Self.apiKeyAccount)
+        if let cached = UserDefaults.standard.stringArray(forKey: Self.modelsCacheKey),
+           !cached.isEmpty {
+            let list = cached.contains("auto") ? cached : ["auto"] + cached
+            self.availableModels = list
+        }
+        let legacy: Set<String> = [
+            "gemini-2.0-flash",
+            "gemini-2.5-flash",
+            "gemini-2.5-flash-lite"
+        ]
         if let saved = UserDefaults.standard.string(forKey: Self.modelDefaultsKey),
-           Self.availableModels.contains(saved) {
+           !saved.isEmpty,
+           !legacy.contains(saved),
+           self.availableModels.contains(saved) {
             self.selectedModel = saved
+        } else {
+            self.selectedModel = Self.defaultModel
+            UserDefaults.standard.set(Self.defaultModel, forKey: Self.modelDefaultsKey)
         }
     }
 
     func saveAPIKey(_ rawKey: String) {
         let trimmed = rawKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.isEmpty {
-            GeminiKeychain.delete(account: Self.apiKeyAccount)
-        } else {
-            GeminiKeychain.save(trimmed, account: Self.apiKeyAccount)
-        }
+        guard !trimmed.isEmpty else { return }
+        GeminiKeychain.save(trimmed, account: Self.apiKeyAccount)
         self.apiKey = trimmed
     }
 
     func setModel(_ model: String) {
-        guard Self.availableModels.contains(model) else { return }
-        self.selectedModel = model
-        UserDefaults.standard.set(model, forKey: Self.modelDefaultsKey)
+        let chosen = model.isEmpty ? Self.defaultModel : model
+        self.selectedModel = chosen
+        UserDefaults.standard.set(chosen, forKey: Self.modelDefaultsKey)
+    }
+
+    func updateAvailableModels(_ liveModels: [String]) {
+        var unique: [String] = ["auto"]
+        for m in liveModels where !m.isEmpty && !unique.contains(m) {
+            unique.append(m)
+        }
+        self.availableModels = unique
+        UserDefaults.standard.set(unique, forKey: Self.modelsCacheKey)
+        if selectedModel != "auto" && !unique.contains(selectedModel) {
+            setModel(Self.defaultModel)
+        }
     }
 
     func clearAPIKey() {
@@ -131,24 +157,82 @@ enum GeminiCaptioner {
         let hashtags: [String]?
     }
 
-    static func testConnection(apiKey: String, model: String) async throws -> String {
+    static func fetchAvailableModels(apiKey: String) async throws -> [String] {
         let key = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !key.isEmpty else { throw GeminiCaptionError.missingAPIKey }
-        let targetModel = model.isEmpty ? GeminiStore.defaultModel : model
-        guard let url = URL(string: "https://generativelanguage.googleapis.com/v1beta/models/\(targetModel)") else {
+        guard let url = URL(
+            string: "https://generativelanguage.googleapis.com/v1beta/models?pageSize=100"
+        ) else {
             throw GeminiCaptionError.invalidURL
         }
         var request = URLRequest(url: url)
         request.httpMethod = "GET"
         request.timeoutInterval = 15
         request.setValue(key, forHTTPHeaderField: "x-goog-api-key")
-
         let (data, response) = try await URLSession.shared.data(for: request)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard (200...299).contains(status) else {
-            throw GeminiCaptionError.httpError(status, extractAPIErrorMessage(from: data))
+            throw GeminiCaptionError.httpError(status, extractAPIError(from: data))
         }
-        return "Connected (\(targetModel))"
+        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let items = root["models"] as? [[String: Any]] else {
+            return []
+        }
+        let blocked = [
+            "embedding", "imagen", "veo", "tts", "audio", "image",
+            "robotics", "computer-use", "deep-research", "live",
+            "aqa", "learnlm", "gemma", "1.0", "1.5", "2.0"
+        ]
+        var list: [String] = []
+        for item in items {
+            guard let raw = item["name"] as? String else { continue }
+            let methods = item["supportedGenerationMethods"] as? [String] ?? []
+            guard methods.contains("generateContent") else { continue }
+            let id = raw.hasPrefix("models/") ? String(raw.dropFirst(7)) : raw
+            let low = id.lowercased()
+            guard low.hasPrefix("gemini-") else { continue }
+            if blocked.contains(where: { low.contains($0) }) { continue }
+            list.append(id)
+        }
+        return list.sorted { a, b -> Bool in
+            let ra = modelRank(a)
+            let rb = modelRank(b)
+            if ra.tier != rb.tier { return ra.tier < rb.tier }
+            if ra.major != rb.major { return ra.major > rb.major }
+            if ra.minor != rb.minor { return ra.minor > rb.minor }
+            return a.count < b.count
+        }
+    }
+
+    private static func modelRank(_ id: String) -> (tier: Int, major: Int, minor: Int) {
+        let low = id.lowercased()
+        let rest = low.hasPrefix("gemini-") ? String(low.dropFirst(7)) : low
+        let ver = rest.split(separator: "-").first.map(String.init) ?? ""
+        let parts = ver.split(separator: ".")
+        let major = parts.count > 0 ? (Int(parts[0]) ?? 0) : 0
+        let minor = parts.count > 1 ? (Int(parts[1]) ?? 0) : 0
+        let isFlash = low.contains("flash")
+        let isLite = low.contains("lite")
+        let isExp = low.contains("preview") || low.contains("exp") || low.contains("thinking")
+        let tier: Int
+        if isFlash && !isLite && !isExp && major > 0 {
+            tier = 0
+        } else if isFlash && isLite && !isExp && major > 0 {
+            tier = 1
+        } else if isFlash {
+            tier = 2
+        } else {
+            tier = 3
+        }
+        return (tier, major, minor)
+    }
+
+    static func testConnection(apiKey: String, model: String) async throws -> String {
+        let models = try await fetchAvailableModels(apiKey: apiKey)
+        guard let top = models.first else {
+            throw GeminiCaptionError.httpError(404, "No compatible Gemini models found.")
+        }
+        return "Auto: \(top) (\(models.count) models)"
     }
 
     static func generateCaption(
@@ -158,25 +242,67 @@ enum GeminiCaptioner {
     ) async throws -> GeminiCaptionResult {
         let key = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !key.isEmpty else { throw GeminiCaptionError.missingAPIKey }
-
         let frames = try await extractFrames(from: videoURL)
-        let primaryModel = model.isEmpty ? GeminiStore.defaultModel : model
 
-        var usedModel = primaryModel
-        let rawText: String
-        do {
-            rawText = try await requestGemini(frames: frames, apiKey: key, model: primaryModel)
-        } catch GeminiCaptionError.httpError(404, _) where primaryModel != "gemini-2.0-flash" {
-            usedModel = "gemini-2.0-flash"
-            rawText = try await requestGemini(frames: frames, apiKey: key, model: usedModel)
+        var queue: [String] = []
+        let chosen = model.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !chosen.isEmpty && chosen != "auto" {
+            queue.append(chosen)
         }
 
-        let formatted = formatOutput(from: rawText)
-        return GeminiCaptionResult(
-            formattedText: formatted,
-            frameCount: frames.count,
-            modelUsed: usedModel
-        )
+        var discovered = false
+        if queue.isEmpty {
+            let live = try await fetchAvailableModels(apiKey: key)
+            discovered = true
+            queue.append(contentsOf: live.prefix(4))
+            if queue.isEmpty {
+                queue.append("gemini-flash-latest")
+            }
+        }
+
+        var tried = Set<String>()
+        var lastError: Error?
+        var idx = 0
+
+        while idx < queue.count {
+            let candidate = queue[idx]
+            idx += 1
+            if tried.contains(candidate) { continue }
+            tried.insert(candidate)
+            do {
+                let rawText = try await requestGemini(
+                    frames: frames,
+                    apiKey: key,
+                    model: candidate
+                )
+                let formatted = formatOutput(from: rawText)
+                return GeminiCaptionResult(
+                    formattedText: formatted,
+                    frameCount: frames.count,
+                    modelUsed: candidate
+                )
+            } catch let err as GeminiCaptionError {
+                lastError = err
+                if case .httpError(let code, _) = err,
+                   (code == 404 || code == 400 || code == 429) {
+                    if !discovered {
+                        discovered = true
+                        let live: [String]
+                        if let fetched = try? await fetchAvailableModels(apiKey: key) {
+                            live = fetched
+                        } else {
+                            live = []
+                        }
+                        for m in live.prefix(4) where !tried.contains(m) {
+                            queue.append(m)
+                        }
+                    }
+                    continue
+                }
+                throw err
+            }
+        }
+        throw lastError ?? GeminiCaptionError.httpError(404, "No available Gemini model found.")
     }
 
     private static func extractFrames(from videoURL: URL) async throws -> [Data] {
