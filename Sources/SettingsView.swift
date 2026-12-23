@@ -2,6 +2,12 @@ import SwiftUI
 
 struct SettingsView: View {
     @ObservedObject var zernio: ZernioStore
+    @ObservedObject var gemini: GeminiStore
+    @State private var geminiKeyInput: String = ""
+    @State private var showGeminiKey = false
+    @State private var isTestingGemini = false
+    @State private var geminiStatus: String?
+    @State private var geminiStatusIsError = false
     @State private var keyInput: String = ""
     @State private var showKey = false
     @State private var isChecking = false
@@ -166,6 +172,121 @@ struct SettingsView: View {
                         .padding(16)
                     }
 
+                // Box 1.5: Gemini Auto Caption (BYOK Keychain Lokal)
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack(spacing: 8) {
+                        Image(systemName: "sparkles")
+                            .foregroundStyle(.purple)
+                        Text("Gemini Auto Caption")
+                            .font(.subheadline.bold())
+                        Spacer()
+                        Text(gemini.isConfigured ? "READY" : "OPTIONAL")
+                            .font(.caption2.bold())
+                            .foregroundStyle(gemini.isConfigured ? Color.green : Color.secondary)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(
+                                (gemini.isConfigured ? Color.green : Color.white).opacity(0.14),
+                                in: Capsule()
+                            )
+                    }
+
+                    Text("BYOK local Keychain key for AI caption & 5 hashtags.")
+                        .font(.caption2)
+                        .foregroundStyle(.white.opacity(0.6))
+
+                    HStack(spacing: 8) {
+                        Group {
+                            if showGeminiKey {
+                                TextField("Paste Gemini API Key (AIza...)", text: $geminiKeyInput)
+                            } else {
+                                SecureField("Paste Gemini API Key (AIza...)", text: $geminiKeyInput)
+                            }
+                        }
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .font(.system(.caption, design: .monospaced))
+
+                        Button {
+                            showGeminiKey.toggle()
+                        } label: {
+                            Image(systemName: showGeminiKey ? "eye.slash" : "eye")
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 10)
+                    .background(Color.black.opacity(0.35), in: RoundedRectangle(cornerRadius: 10))
+
+                    HStack {
+                        Text("Model")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Picker("Model", selection: Binding(
+                            get: { gemini.selectedModel },
+                            set: { gemini.setModel($0) }
+                        )) {
+                            ForEach(GeminiStore.availableModels, id: \.self) { model in
+                                Text(model).tag(model)
+                            }
+                        }
+                        .pickerStyle(.menu)
+                        .labelsHidden()
+                    }
+
+                    HStack(spacing: 10) {
+                        Button {
+                            saveAndTestGeminiKey()
+                        } label: {
+                            HStack(spacing: 6) {
+                                if isTestingGemini {
+                                    ProgressView().controlSize(.small)
+                                }
+                                Text(isTestingGemini ? "Testing..." : "Save & Test")
+                                    .font(.caption.weight(.semibold))
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 6)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(.purple)
+                        .disabled(isTestingGemini || geminiKeyInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+
+                        if gemini.isConfigured {
+                            Button("Clear", role: .destructive) {
+                                gemini.clearAPIKey()
+                                geminiKeyInput = ""
+                                geminiStatus = "Gemini API key cleared."
+                                geminiStatusIsError = false
+                            }
+                            .buttonStyle(.bordered)
+                            .font(.caption.weight(.semibold))
+                        }
+                    }
+
+                    if let msg = geminiStatus {
+                        Text(msg)
+                            .font(.caption2)
+                            .foregroundStyle(geminiStatusIsError ? Color.red : Color.green)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .padding(16)
+                .background(
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .fill(Color.white.opacity(0.05))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .stroke(Color.white.opacity(0.12), lineWidth: 1)
+                )
+                .onAppear {
+                    if geminiKeyInput.isEmpty {
+                        geminiKeyInput = gemini.apiKey
+                    }
+                }
+
                     // Box 2: Pengembang & Kontributor
                     SettingsBox(title: "DEVELOPERS & CONTRIBUTORS", systemImage: "person.2.fill", accent: .cyan) {
                         ContributorRow(
@@ -232,6 +353,38 @@ struct SettingsView: View {
         }
     }
 
+
+    private func saveAndTestGeminiKey() {
+        let trimmed = geminiKeyInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            geminiStatus = "Please paste a valid Gemini API key."
+            geminiStatusIsError = true
+            return
+        }
+        isTestingGemini = true
+        geminiStatus = nil
+        geminiStatusIsError = false
+        let model = gemini.selectedModel
+        Task {
+            do {
+                let reply = try await GeminiCaptioner.testConnection(apiKey: trimmed, model: model)
+                let clean = reply.trimmingCharacters(in: .whitespacesAndNewlines)
+                await MainActor.run {
+                    gemini.saveAPIKey(trimmed)
+                    geminiKeyInput = trimmed
+                    geminiStatus = clean.isEmpty ? "Connected (\(model))" : "Connected (\(model)) • \(clean)"
+                    geminiStatusIsError = false
+                    isTestingGemini = false
+                }
+            } catch {
+                await MainActor.run {
+                    geminiStatus = error.localizedDescription
+                    geminiStatusIsError = true
+                    isTestingGemini = false
+                }
+            }
+        }
+    }
 
     private func saveAndVerifyKey() {
         let trimmed = keyInput.trimmingCharacters(in: .whitespacesAndNewlines)
