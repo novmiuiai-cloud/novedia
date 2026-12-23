@@ -172,7 +172,7 @@ enum GeminiCaptioner {
         let (data, response) = try await URLSession.shared.data(for: request)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard (200...299).contains(status) else {
-            throw GeminiCaptionError.httpError(status, extractAPIError(from: data))
+            throw GeminiCaptionError.httpError(status, extractAPIErrorMessage(from: data))
         }
         guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let items = root["models"] as? [[String: Any]] else {
