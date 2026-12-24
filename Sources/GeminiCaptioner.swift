@@ -244,17 +244,35 @@ enum GeminiCaptioner {
         guard !key.isEmpty else { throw GeminiCaptionError.missingAPIKey }
         let frames = try await extractFrames(from: videoURL)
 
-        var queue: [String] = []
+        let cacheKey = "novedia_gemini_models"
+        let lastOKKey = "novedia_gemini_last_ok_model"
         let chosen = model.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !chosen.isEmpty && chosen != "auto" {
+        let isAuto = chosen.isEmpty || chosen == "auto"
+
+        var queue: [String] = []
+        if !isAuto {
             queue.append(chosen)
+        } else {
+            if let lastOK = UserDefaults.standard.string(forKey: lastOKKey),
+               !lastOK.isEmpty, lastOK != "auto" {
+                queue.append(lastOK)
+            }
+            if let cached = UserDefaults.standard.stringArray(forKey: cacheKey) {
+                for m in cached where !m.isEmpty && m != "auto" && !queue.contains(m) {
+                    queue.append(m)
+                    if queue.count >= 5 { break }
+                }
+            }
         }
 
         var discovered = false
         if queue.isEmpty {
             let live = try await fetchAvailableModels(apiKey: key)
             discovered = true
-            queue.append(contentsOf: live.prefix(4))
+            if !live.isEmpty {
+                UserDefaults.standard.set(["auto"] + live, forKey: cacheKey)
+            }
+            queue.append(contentsOf: live.prefix(5))
             if queue.isEmpty {
                 queue.append("gemini-flash-latest")
             }
@@ -264,7 +282,7 @@ enum GeminiCaptioner {
         var lastError: Error?
         var idx = 0
 
-        while idx < queue.count {
+        while idx < queue.count && tried.count < 4 {
             let candidate = queue[idx]
             idx += 1
             if tried.contains(candidate) { continue }
@@ -276,15 +294,36 @@ enum GeminiCaptioner {
                     model: candidate
                 )
                 let formatted = formatOutput(from: rawText)
+                UserDefaults.standard.set(candidate, forKey: lastOKKey)
                 return GeminiCaptionResult(
                     formattedText: formatted,
                     frameCount: frames.count,
                     modelUsed: candidate
                 )
-            } catch let err as GeminiCaptionError {
-                lastError = err
-                if case .httpError(let code, _) = err,
-                   (code == 404 || code == 400 || code == 429) {
+            } catch {
+                lastError = error
+                var shouldRetry = false
+                if let capErr = error as? GeminiCaptionError {
+                    switch capErr {
+                    case .httpError(let code, _):
+                        shouldRetry = (
+                            code == 400 || code == 404 || code == 429 ||
+                            code == 500 || code == 502 || code == 503 || code == 504
+                        )
+                    case .emptyResponse:
+                        shouldRetry = true
+                    default:
+                        shouldRetry = false
+                    }
+                } else if let urlErr = error as? URLError {
+                    shouldRetry = (
+                        urlErr.code == .timedOut ||
+                        urlErr.code == .networkConnectionLost ||
+                        urlErr.code == .cannotConnectToHost
+                    )
+                }
+
+                if shouldRetry {
                     if !discovered {
                         discovered = true
                         let live: [String]
@@ -293,13 +332,16 @@ enum GeminiCaptioner {
                         } else {
                             live = []
                         }
-                        for m in live.prefix(4) where !tried.contains(m) {
+                        if !live.isEmpty {
+                            UserDefaults.standard.set(["auto"] + live, forKey: cacheKey)
+                        }
+                        for m in live.prefix(5) where !tried.contains(m) && !queue.contains(m) {
                             queue.append(m)
                         }
                     }
                     continue
                 }
-                throw err
+                throw error
             }
         }
         throw lastError ?? GeminiCaptionError.httpError(404, "No available Gemini model found.")
@@ -320,12 +362,12 @@ enum GeminiCaptioner {
             } else if durationSec < 2.0 {
                 fractions = [0.25, 0.75]
             } else {
-                fractions = [0.15, 0.50, 0.85]
+                fractions = [0.25, 0.75]
             }
 
             let generator = AVAssetImageGenerator(asset: asset)
             generator.appliesPreferredTrackTransform = true
-            generator.maximumSize = CGSize(width: 512, height: 512)
+            generator.maximumSize = CGSize(width: 384, height: 384)
             let tolerance = CMTime(seconds: 0.5, preferredTimescale: 600)
             generator.requestedTimeToleranceBefore = tolerance
             generator.requestedTimeToleranceAfter = tolerance
@@ -337,7 +379,7 @@ enum GeminiCaptioner {
                     let time = CMTime(seconds: sec, preferredTimescale: 600)
                     if let cgImage = try? generator.copyCGImage(at: time, actualTime: nil) {
                         let image = UIImage(cgImage: cgImage)
-                        if let jpeg = image.jpegData(compressionQuality: 0.55) {
+                        if let jpeg = image.jpegData(compressionQuality: 0.45) {
                             frames.append(jpeg)
                         }
                     }
@@ -386,14 +428,14 @@ enum GeminiCaptioner {
             ],
             "generationConfig": [
                 "temperature": 0.7,
-                "maxOutputTokens": 256,
+                "maxOutputTokens": 512,
                 "responseMimeType": "application/json"
             ]
         ]
 
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
-        request.timeoutInterval = 30
+        request.timeoutInterval = 18
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue(apiKey, forHTTPHeaderField: "x-goog-api-key")
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
@@ -412,7 +454,9 @@ enum GeminiCaptioner {
             throw GeminiCaptionError.emptyResponse
         }
 
-        let joined = respParts.compactMap { $0["text"] as? String }.joined(separator: "\n")
+        let visibleParts = respParts.filter { ($0["thought"] as? Bool) != true }
+        let activeParts = visibleParts.isEmpty ? respParts : visibleParts
+        let joined = activeParts.compactMap { $0["text"] as? String }.joined(separator: "\n")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         guard !joined.isEmpty else {
             throw GeminiCaptionError.emptyResponse
