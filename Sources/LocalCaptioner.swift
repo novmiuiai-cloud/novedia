@@ -14,6 +14,7 @@ enum LocalCaptioner {
         let key: String
         let displayName: String
         let weight: Double
+        let isForeground: Bool
         let triggers: [String]
         let captions: [String]
         let hashtags: [String]
@@ -25,293 +26,323 @@ enum LocalCaptioner {
         let warmth: Double
     }
 
+    private static let ignoredLabels: Set<String> = [
+        "outdoor", "indoor", "closeup", "structure", "material",
+        "pattern", "texture", "design", "background", "still_life",
+        "photography", "art"
+    ]
+
     private static let topicRules: [TopicRule] = [
         TopicRule(
             key: "bird",
             displayName: "Bird & Wildlife",
-            weight: 1.35,
+            weight: 1.48,
+            isForeground: true,
             triggers: [
-                "bird", "parrot", "songbird", "pigeon", "owl", "eagle",
-                "duck", "rooster", "chicken", "feather", "avian", "finch",
-                "sparrow", "canary", "cage", "crow", "dove", "hawk"
+                "bird", "parrot", "songbird", "passerine", "pigeon", "dove",
+                "owl", "eagle", "hawk", "duck", "rooster", "chicken",
+                "poultry", "feather", "avian", "finch", "sparrow", "canary",
+                "crow", "beak", "wing", "birdcage", "cage", "lovebird",
+                "magpie", "heron"
             ],
             captions: [
-                "Peaceful moments with nature's quiet melody.",
-                "Just calm wings and slow morning vibes.",
-                "Every feather in crisp detail.",
-                "Soft songs and serene natural beauty.",
-                "Slow down and enjoy this peaceful view."
+                "Peaceful bird moment in crisp natural detail.",
+                "Every feather sharp in slow, calm motion.",
+                "Quiet wings and gentle nature vibes.",
+                "Simple beauty perched in natural light.",
+                "Calm avian visuals straight from nature."
             ],
-            hashtags: ["birds", "nature", "wildlife", "birdlovers", "peaceful"]
+            hashtags: ["birds", "wildlife", "nature", "birdlovers", "peaceful"]
         ),
         TopicRule(
             key: "flower",
             displayName: "Flower & Flora",
-            weight: 1.30,
+            weight: 1.44,
+            isForeground: true,
             triggers: [
                 "flower", "blossom", "petal", "rose", "orchid", "sunflower",
                 "tulip", "daisy", "floral", "bouquet", "bloom", "lotus",
-                "hibiscus", "lily", "jasmine", "wildflower"
+                "hibiscus", "lily", "jasmine", "wildflower", "bud", "flora",
+                "marigold", "lavender"
             ],
             captions: [
-                "Fresh blooms glowing in natural light.",
-                "Soft petals and pure calm energy.",
-                "Nature never misses with colors like this.",
-                "Quiet beauty blooming up close.",
-                "Simple floral aesthetics for your feed."
+                "Fresh blooms glowing in soft natural light.",
+                "Delicate petals captured in crisp detail.",
+                "Pure floral beauty up close.",
+                "Quiet blossoms and calm natural colors.",
+                "Simple flower aesthetics for your feed."
             ],
-            hashtags: ["flowers", "nature", "aesthetic", "bloom", "floral"]
+            hashtags: ["flowers", "bloom", "nature", "floral", "aesthetic"]
         ),
         TopicRule(
             key: "insect",
             displayName: "Macro & Insects",
-            weight: 1.35,
+            weight: 1.46,
+            isForeground: true,
             triggers: [
-                "insect", "butterfly", "bee", "dragonfly", "beetle", "spider",
-                "ant", "moth", "caterpillar", "arthropod", "bug", "invertebrate",
-                "ladybug", "grasshopper", "mantis"
+                "insect", "butterfly", "bee", "honeybee", "dragonfly",
+                "beetle", "spider", "ant", "moth", "caterpillar",
+                "arthropod", "bug", "invertebrate", "ladybug", "grasshopper",
+                "mantis", "wasp", "cricket", "firefly"
             ],
             captions: [
-                "A tiny world captured in crisp detail.",
+                "A tiny creature captured in crisp macro detail.",
                 "Up close with nature's smallest wonders.",
-                "Macro details you almost missed.",
-                "Quiet life moving at its own pace.",
-                "Look closely — nature is full of magic."
+                "Macro wildlife moving at its own quiet pace.",
+                "Tiny wings and sharp natural texture.",
+                "Look closely — small life in crystal detail."
             ],
-            hashtags: ["macro", "nature", "insects", "wildlife", "closeup"]
+            hashtags: ["macro", "insects", "nature", "wildlife", "closeup"]
         ),
         TopicRule(
             key: "pet",
             displayName: "Pets & Animals",
-            weight: 1.30,
+            weight: 1.38,
+            isForeground: true,
             triggers: [
                 "cat", "dog", "puppy", "kitten", "pet", "mammal", "animal",
                 "horse", "rabbit", "fish", "aquarium", "reptile", "frog",
-                "turtle", "hamster", "feline", "canine"
+                "turtle", "hamster", "feline", "canine", "goat", "cow",
+                "sheep", "deer", "squirrel"
             ],
             captions: [
-                "Pure joy in one simple moment.",
-                "Instant mood booster right here.",
-                "Cutest scene on your feed today.",
-                "Living life with zero worries.",
-                "Too wholesome not to share."
+                "Pure animal charm in crisp detail.",
+                "Instant mood booster in one calm clip.",
+                "Sweetest moment on your feed today.",
+                "Living gently with zero worries.",
+                "Wholesome animal vibes in clean HD."
             ],
             hashtags: ["pets", "animals", "cute", "wholesome", "animalsoftiktok"]
         ),
         TopicRule(
             key: "food",
             displayName: "Food & Culinary",
-            weight: 1.25,
+            weight: 1.35,
+            isForeground: true,
             triggers: [
                 "food", "dish", "meal", "cuisine", "snack", "dessert", "cake",
                 "bread", "fruit", "vegetable", "noodle", "meat", "seafood",
-                "sushi", "pizza", "burger", "cooking", "plate", "pasta", "salad"
+                "sushi", "pizza", "burger", "cooking", "plate", "pasta",
+                "salad", "rice", "soup", "bakery"
             ],
             captions: [
+                "Fresh flavors captured in crisp detail.",
                 "Too good not to film first.",
-                "Fresh flavors that hit every single time.",
                 "Warning: this might make you hungry.",
-                "Crispy, fresh, and ready to enjoy.",
-                "Simple comfort food at its best."
+                "Rich texture and fresh taste on deck.",
+                "Simple comfort food looking its best."
             ],
             hashtags: ["food", "foodie", "delicious", "foodtok", "yummy"]
         ),
         TopicRule(
             key: "drink",
             displayName: "Coffee & Drinks",
-            weight: 1.25,
+            weight: 1.35,
+            isForeground: true,
             triggers: [
                 "coffee", "tea", "espresso", "latte", "drink", "beverage",
-                "cup", "mug", "cocktail", "juice", "cafe", "boba", "smoothie"
+                "cup", "mug", "cocktail", "juice", "cafe", "boba",
+                "smoothie", "matcha"
             ],
             captions: [
-                "Slow sips and calm vibes only.",
-                "Starting the moment with a fresh pour.",
-                "Aesthetic drinks hit different today.",
+                "Slow sips and calm aesthetics.",
+                "Fresh pour in crisp natural detail.",
                 "Take a breather and enjoy this cup.",
-                "Good brew, better mood."
+                "Warm tones and good brew energy.",
+                "Simple drink aesthetics hitting right."
             ],
             hashtags: ["coffee", "cafe", "aesthetic", "chill", "coffeetime"]
         ),
         TopicRule(
             key: "vehicle",
             displayName: "Cars & Rides",
-            weight: 1.25,
+            weight: 1.34,
+            isForeground: true,
             triggers: [
                 "car", "vehicle", "motorcycle", "motorbike", "scooter",
                 "bicycle", "bike", "truck", "highway", "wheel", "automotive",
-                "racing", "sedan", "suv", "helmet"
+                "racing", "sedan", "suv", "helmet", "train", "bus"
             ],
             captions: [
-                "Clean lines and smooth motion.",
-                "Built for the open road.",
-                "Crisp visuals on every turn.",
-                "Pure street energy in motion.",
-                "Just the ride and the rhythm."
+                "Clean lines and sharp visual detail.",
+                "Crisp automotive frames in HD.",
+                "Smooth ride energy on your feed.",
+                "Built clean, shot even cleaner.",
+                "Pure street presence in every frame."
             ],
             hashtags: ["cars", "automotive", "ride", "cinematic", "street"]
         ),
         TopicRule(
+            key: "leaf",
+            displayName: "Leaves & Greenery",
+            weight: 1.08,
+            isForeground: false,
+            triggers: [
+                "leaf", "leaves", "foliage", "plant", "tree", "forest",
+                "jungle", "garden", "grass", "botanical", "palm", "bamboo",
+                "moss", "fern", "shrub", "woodland", "branch", "twig",
+                "herb", "vine", "canopy", "sprout", "stem"
+            ],
+            captions: [
+                "Fresh green leaves in crisp natural detail.",
+                "Calm foliage and slow botanical vibes.",
+                "Every leaf texture sharp in natural light.",
+                "Peaceful greenery for a quiet pause.",
+                "Pure green calm straight from nature."
+            ],
+            hashtags: ["leaves", "nature", "greenery", "plants", "peaceful"]
+        ),
+        TopicRule(
             key: "water",
             displayName: "Water & Coast",
-            weight: 1.15,
+            weight: 1.12,
+            isForeground: false,
             triggers: [
                 "beach", "ocean", "sea", "wave", "waterfall", "river", "lake",
                 "pond", "stream", "coast", "shore", "water", "rain", "puddle",
-                "raindrop", "pool"
+                "raindrop", "pool", "dew", "droplet"
             ],
             captions: [
-                "Let the calm flow clear your mind.",
-                "Peaceful water vibes in crystal detail.",
-                "Just breathe and watch the current.",
-                "Nature's best therapy right here.",
-                "Cool tones and soothing motion."
+                "Calm water motion in crystal detail.",
+                "Soothing natural flow to clear your mind.",
+                "Cool tones and peaceful water vibes.",
+                "Nature's quiet therapy in every drop.",
+                "Just breathe and watch the gentle flow."
             ],
-            hashtags: ["nature", "water", "relaxing", "aesthetic", "calm"]
+            hashtags: ["water", "nature", "relaxing", "calm", "aesthetic"]
         ),
         TopicRule(
             key: "sunset",
             displayName: "Sky & Golden Hour",
-            weight: 1.15,
+            weight: 1.12,
+            isForeground: false,
             triggers: [
                 "sunset", "sunrise", "dusk", "dawn", "twilight", "sky",
                 "cloud", "horizon", "rainbow", "sunlight", "sunbeam", "moon",
-                "star", "evening"
+                "star", "evening", "overcast"
             ],
             captions: [
-                "Chasing golden light before it fades.",
-                "Skies painted better than any filter.",
-                "Golden hour never disappoints.",
-                "Look up — the view is worth it.",
-                "Soft skies and quiet evening vibes."
+                "Soft skies glowing in golden light.",
+                "Natural sky colors better than any filter.",
+                "Calm horizon and gentle evening mood.",
+                "Look up — peaceful skies in crisp HD.",
+                "Golden light fading in slow motion."
             ],
-            hashtags: ["sunset", "sky", "goldenhour", "aesthetic", "cinematic"]
+            hashtags: ["sky", "sunset", "goldenhour", "aesthetic", "cinematic"]
         ),
         TopicRule(
             key: "mountain",
             displayName: "Scenic Landscape",
-            weight: 1.10,
+            weight: 1.06,
+            isForeground: false,
             triggers: [
                 "mountain", "hill", "valley", "canyon", "cliff", "volcano",
                 "ridge", "landscape", "scenery", "countryside", "rural",
-                "field", "meadow", "farm", "pasture"
+                "village", "field", "meadow", "farm", "pasture", "terrace"
             ],
             captions: [
-                "Views that make you pause everything.",
-                "Fresh air and wide open horizons.",
-                "Escaping the noise for a quiet view.",
-                "Peaceful scenery in every frame.",
-                "Nature at its finest angle."
+                "Peaceful rural scenery in crisp HD.",
+                "Fresh air and wide open natural views.",
+                "Quiet countryside calm in every frame.",
+                "Escaping the noise for a scenic pause.",
+                "Timeless landscape beauty up close."
             ],
-            hashtags: ["landscape", "nature", "travel", "scenic", "cinematic"]
-        ),
-        TopicRule(
-            key: "plant",
-            displayName: "Nature & Greenery",
-            weight: 1.00,
-            triggers: [
-                "plant", "foliage", "leaf", "leaves", "tree", "forest",
-                "jungle", "garden", "grass", "botanical", "palm", "bamboo",
-                "moss", "fern", "shrub", "woodland", "branch"
-            ],
-            captions: [
-                "Calm green tones and fresh air vibes.",
-                "Slow aesthetic straight from nature.",
-                "Peaceful greenery in every detail.",
-                "Take a quiet pause with this view.",
-                "Pure natural calm for your screen."
-            ],
-            hashtags: ["nature", "plants", "aesthetic", "peaceful", "greenery"]
+            hashtags: ["landscape", "nature", "scenic", "countryside", "peaceful"]
         ),
         TopicRule(
             key: "city",
             displayName: "City & Street",
-            weight: 1.05,
+            weight: 1.04,
+            isForeground: false,
             triggers: [
                 "city", "urban", "street", "building", "architecture",
                 "skyscraper", "bridge", "downtown", "neon", "nightlife",
-                "alley", "tower", "landmark", "road"
+                "alley", "tower", "landmark", "road", "house", "roof"
             ],
             captions: [
-                "City rhythm captured in crisp motion.",
-                "Urban frames with cinematic glow.",
-                "Wandering through the city vibe.",
-                "Street scenes that speak for themselves.",
-                "Clean lights and modern energy."
+                "Urban scenes captured in crisp motion.",
+                "Clean street frames with cinematic tone.",
+                "Quiet city rhythm in sharp HD.",
+                "Modern lines and smooth street light.",
+                "Wandering through clean urban aesthetics."
             ],
-            hashtags: ["city", "urban", "cinematic", "aesthetic", "street"]
+            hashtags: ["city", "urban", "street", "cinematic", "aesthetic"]
         ),
         TopicRule(
             key: "sport",
             displayName: "Sports & Action",
-            weight: 1.20,
+            weight: 1.24,
+            isForeground: true,
             triggers: [
                 "sport", "fitness", "gym", "workout", "running", "football",
                 "soccer", "basketball", "badminton", "swimming", "surfing",
                 "skate", "cycling", "boxing", "athlete"
             ],
             captions: [
-                "All focus, all momentum.",
-                "Clean movement and pure energy.",
-                "Pushing the pace every single rep.",
-                "Built through consistency and grit.",
-                "Watch the form in crisp motion."
+                "Clean movement and pure focus.",
+                "All momentum in crisp HD detail.",
+                "Sharp form from start to finish.",
+                "Consistent energy in every frame.",
+                "Smooth action captured cleanly."
             ],
-            hashtags: ["sports", "fitness", "motivation", "active", "energy"]
+            hashtags: ["sports", "fitness", "active", "motivation", "energy"]
         ),
         TopicRule(
             key: "tech",
             displayName: "Tech & Setup",
-            weight: 1.20,
+            weight: 1.26,
+            isForeground: true,
             triggers: [
                 "computer", "laptop", "keyboard", "screen", "monitor",
                 "phone", "smartphone", "gaming", "console", "electronics",
                 "desk", "workspace", "code", "coding", "software"
             ],
             captions: [
-                "Clean visuals, sharp focus mode.",
-                "Minimal setup, maximum flow.",
-                "Crisp details straight from the screen.",
-                "Late-night workflow hitting different.",
-                "Smooth tech aesthetics on deck."
+                "Clean setup, crisp visual focus.",
+                "Sharp screen details and minimal vibes.",
+                "Smooth tech aesthetics in HD.",
+                "Clean workflow captured effortlessly.",
+                "Minimal desk mood hitting right."
             ],
-            hashtags: ["tech", "setup", "minimal", "aesthetic", "digital"]
+            hashtags: ["tech", "setup", "minimal", "digital", "aesthetic"]
         ),
         TopicRule(
             key: "music",
-            displayName: "Music & Art",
-            weight: 1.20,
+            displayName: "Music & Craft",
+            weight: 1.24,
+            isForeground: true,
             triggers: [
                 "music", "guitar", "piano", "drum", "instrument", "concert",
-                "stage", "art", "painting", "drawing", "craft", "sculpture",
+                "stage", "painting", "drawing", "craft", "sculpture",
                 "microphone", "studio"
             ],
             captions: [
-                "Feel the rhythm in every frame.",
-                "Creative energy flowing effortlessly.",
-                "Turn up the vibe and enjoy.",
-                "Art and motion coming together.",
-                "Pure sound and visual mood."
+                "Creative mood captured in crisp detail.",
+                "Pure rhythm and clean visual tone.",
+                "Artistry and motion coming together.",
+                "Calm creative flow in sharp HD.",
+                "Sound and aesthetics in harmony."
             ],
-            hashtags: ["music", "art", "creative", "vibes", "aesthetic"]
+            hashtags: ["music", "creative", "vibes", "aesthetic", "craft"]
         ),
         TopicRule(
             key: "people",
             displayName: "Lifestyle & Moments",
-            weight: 0.90,
+            weight: 0.92,
+            isForeground: false,
             triggers: [
                 "person", "people", "portrait", "selfie", "face", "smile",
                 "crowd", "fashion", "clothing", "outfit", "dance", "wedding",
                 "family", "friends", "child"
             ],
             captions: [
-                "Keeping it real in every frame.",
-                "Good energy, clean visuals.",
-                "Little moments worth remembering.",
-                "Main-character vibe in crisp HD.",
-                "Simple daily moments done right."
+                "Simple real moments in crisp HD.",
+                "Good energy and clean natural frames.",
+                "Everyday moments worth keeping.",
+                "Warm vibes captured effortlessly.",
+                "Clean lifestyle visuals for your feed."
             ],
-            hashtags: ["lifestyle", "vibes", "daily", "aesthetic", "moment"]
+            hashtags: ["lifestyle", "vibes", "daily", "moment", "aesthetic"]
         )
     ]
 
@@ -328,8 +359,10 @@ enum LocalCaptioner {
                 )
             }
 
-            var labelScores: [String: Double] = [:]
+            var fullScores: [String: Double] = [:]
+            var focusScores: [String: Double] = [:]
             var ocrWords: [String] = []
+            let focusIndices: Set<Int> = frames.count >= 3 ? [1, 0] : [0]
 
             for (idx, cgImage) in frames.enumerated() {
                 autoreleasepool {
@@ -347,13 +380,12 @@ enum LocalCaptioner {
                     }
 
                     if (try? handler.perform(requests)) != nil {
-                        let results = classifyReq.results ?? []
-                        for obs in results.prefix(14) where obs.confidence >= 0.12 {
+                        for obs in (classifyReq.results ?? []).prefix(12) where obs.confidence >= 0.20 {
                             let id = obs.identifier.lowercased()
+                            if ignoredLabels.contains(id) { continue }
                             let conf = Double(obs.confidence)
-                            let prev = labelScores[id] ?? 0.0
-                            if conf > prev {
-                                labelScores[id] = conf
+                            if conf > (fullScores[id] ?? 0.0) {
+                                fullScores[id] = conf
                             }
                         }
 
@@ -371,16 +403,42 @@ enum LocalCaptioner {
                             }
                         }
                     }
+
+                    if focusIndices.contains(idx),
+                       let crop = extractSubjectCrop(from: cgImage) {
+                        let cropHandler = VNImageRequestHandler(cgImage: crop, options: [:])
+                        let cropClassify = VNClassifyImageRequest()
+                        if (try? cropHandler.perform([cropClassify])) != nil {
+                            for obs in (cropClassify.results ?? []).prefix(10) where obs.confidence >= 0.18 {
+                                let id = obs.identifier.lowercased()
+                                if ignoredLabels.contains(id) { continue }
+                                let conf = Double(obs.confidence)
+                                if conf > (focusScores[id] ?? 0.0) {
+                                    focusScores[id] = conf
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
-            let mood = analyzeMood(of: frames[0])
-            let sortedLabels = labelScores.map { ($0.key, $0.value) }
-                .sorted { $0.1 > $1.1 }
+            let allIDs = Set(fullScores.keys).union(focusScores.keys)
+            var merged: [(String, Double)] = []
+            for id in allIDs {
+                let full = fullScores[id] ?? 0.0
+                let focus = focusScores[id] ?? 0.0
+                let boost = max(full, focus * 1.45)
+                let bonus = (full > 0.0 && focus > 0.0) ? min(full, focus) * 0.20 : 0.0
+                merged.append((id, boost + bonus))
+            }
+            merged.sort { $0.1 > $1.1 }
+
+            let moodFrame = frames.count >= 2 ? frames[1] : frames[0]
+            let mood = analyzeMood(of: moodFrame)
             let seed = abs(videoURL.lastPathComponent.hashValue ^ Int(Date().timeIntervalSince1970))
 
             return buildCaption(
-                labels: sortedLabels,
+                labels: merged,
                 ocrWords: ocrWords,
                 mood: mood,
                 frameCount: frames.count,
@@ -389,22 +447,59 @@ enum LocalCaptioner {
         }.value
     }
 
+    private static func extractSubjectCrop(from cgImage: CGImage) -> CGImage? {
+        let w = CGFloat(cgImage.width)
+        let h = CGFloat(cgImage.height)
+        guard w >= 64, h >= 64 else { return nil }
+        let bounds = CGRect(x: 0, y: 0, width: w, height: h)
+
+        let saliencyReq = VNGenerateAttentionBasedSaliencyImageRequest()
+        let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
+        if (try? handler.perform([saliencyReq])) != nil,
+           let box = saliencyReq.results?.first?.salientObjects?.first?.boundingBox,
+           box.width >= 0.12, box.height >= 0.12,
+           box.width <= 0.88, box.height <= 0.88 {
+            let padX = box.width * 0.10
+            let padY = box.height * 0.10
+            let minX = max(0.0, box.minX - padX)
+            let maxX = min(1.0, box.maxX + padX)
+            let minY = max(0.0, box.minY - padY)
+            let maxY = min(1.0, box.maxY + padY)
+            let pxRect = CGRect(
+                x: minX * w,
+                y: (1.0 - maxY) * h,
+                width: (maxX - minX) * w,
+                height: (maxY - minY) * h
+            ).integral.intersection(bounds)
+            if pxRect.width >= 32, pxRect.height >= 32,
+               let cropped = cgImage.cropping(to: pxRect) {
+                return cropped
+            }
+        }
+
+        let cw = (w * 0.62).rounded(.down)
+        let ch = (h * 0.62).rounded(.down)
+        let cx = ((w - cw) * 0.5).rounded(.down)
+        let cy = ((h - ch) * 0.5).rounded(.down)
+        return cgImage.cropping(to: CGRect(x: cx, y: cy, width: cw, height: ch))
+    }
+
     private static func extractFramesSync(from videoURL: URL) -> [CGImage] {
         let asset = AVURLAsset(url: videoURL)
         let durationSec = CMTimeGetSeconds(asset.duration)
         let fractions: [Double]
         if !durationSec.isFinite || durationSec <= 0.6 {
             fractions = [0.0]
-        } else if durationSec < 2.5 {
-            fractions = [0.25]
+        } else if durationSec < 2.2 {
+            fractions = [0.25, 0.70]
         } else {
-            fractions = [0.25, 0.75]
+            fractions = [0.15, 0.50, 0.85]
         }
 
         let generator = AVAssetImageGenerator(asset: asset)
         generator.appliesPreferredTrackTransform = true
         generator.maximumSize = CGSize(width: 384, height: 384)
-        let tolerance = CMTime(seconds: 0.5, preferredTimescale: 600)
+        let tolerance = CMTime(seconds: 0.4, preferredTimescale: 600)
         generator.requestedTimeToleranceBefore = tolerance
         generator.requestedTimeToleranceAfter = tolerance
 
@@ -460,7 +555,6 @@ enum LocalCaptioner {
         frameCount: Int,
         seed: Int
     ) -> LocalCaptionResult {
-        var ranked: [(rule: TopicRule, score: Double)] = []
         let ocrSet = Set(ocrWords)
         let codeTokens: Set<String> = [
             "func", "const", "return", "import", "struct", "class",
@@ -468,8 +562,9 @@ enum LocalCaptioner {
         ]
         let hasCodeOCR = !ocrSet.isDisjoint(with: codeTokens)
 
+        var ranked: [(rule: TopicRule, score: Double, topConf: Double)] = []
         for rule in topicRules {
-            var score = 0.0
+            var matchedScores: [Double] = []
             for (label, conf) in labels {
                 let parts = label
                     .components(separatedBy: CharacterSet.alphanumerics.inverted)
@@ -481,14 +576,31 @@ enum LocalCaptioner {
                     }
                 }
                 if matched {
-                    score += conf * rule.weight
+                    matchedScores.append(conf)
                 }
+            }
+            matchedScores.sort(by: >)
+            var topConf = matchedScores.first ?? 0.0
+            var score = 0.0
+            if !matchedScores.isEmpty {
+                let top2 = matchedScores.count > 1 ? matchedScores[1] : 0.0
+                score = (topConf + top2 * 0.28) * rule.weight
             }
             if rule.key == "tech" && hasCodeOCR {
                 score += 0.95
+                topConf = max(topConf, 0.85)
             }
-            if score > 0.14 {
-                ranked.append((rule: rule, score: score))
+            if score >= 0.30 {
+                ranked.append((rule: rule, score: score, topConf: topConf))
+            }
+        }
+
+        let hasStrongForeground = ranked.contains { item -> Bool in
+            item.rule.isForeground && (item.topConf >= 0.35 || item.score >= 0.50)
+        }
+        if hasStrongForeground {
+            for i in ranked.indices where !ranked[i].rule.isForeground {
+                ranked[i].score *= 0.62
             }
         }
         ranked.sort { $0.score > $1.score }
@@ -497,13 +609,14 @@ enum LocalCaptioner {
         let categoryLabel: String
         var candidateTags: [String] = []
 
-        if let primary = ranked.first?.rule {
+        if let first = ranked.first {
+            let primary = first.rule
             let idx = abs(seed) % primary.captions.count
             captionText = primary.captions[idx]
             categoryLabel = primary.displayName
             candidateTags.append(contentsOf: primary.hashtags.prefix(2))
-            if ranked.count > 1 {
-                candidateTags.append(contentsOf: ranked[1].rule.hashtags.prefix(2))
+            if ranked.count > 1, ranked[1].score >= first.score * 0.45 {
+                candidateTags.append(contentsOf: ranked[1].rule.hashtags.prefix(1))
             }
             candidateTags.append(contentsOf: primary.hashtags.dropFirst(2))
         } else if mood.luma < 0.28 {
