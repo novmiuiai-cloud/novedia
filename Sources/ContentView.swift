@@ -285,13 +285,12 @@ struct DocumentExportPicker: UIViewControllerRepresentable {
 
 struct ContentView: View {
     @StateObject private var zernio = ZernioStore()
-    @StateObject private var gemini = GeminiStore()
 
     var body: some View {
         TabView {
-            EnhanceHomeView(zernio: zernio, gemini: gemini)
+            EnhanceHomeView(zernio: zernio)
                 .tabItem { Label("Enhance", systemImage: "sparkles.tv.fill") }
-            SettingsView(zernio: zernio, gemini: gemini)
+            SettingsView(zernio: zernio)
                 .tabItem { Label("Settings", systemImage: "gearshape.fill") }
         }
         .tint(.cyan)
@@ -300,7 +299,6 @@ struct ContentView: View {
 
 private struct EnhanceHomeView: View {
     @ObservedObject var zernio: ZernioStore
-    @ObservedObject var gemini: GeminiStore
     @State private var inputFileSizeMB: Double = 0
     @AppStorage(OutputVideoCodec.storageKey) private var selectedCodecRaw: String = OutputVideoCodec.h264AntiLag.rawValue
     @State private var activeSheet: ActiveSheet?
@@ -634,7 +632,7 @@ private struct EnhanceHomeView: View {
                         appendLog(saved ? "> Saved to iOS Files [OK]" : "> Save to Files cancelled.")
                     }
                 case .uploadTikTok(let url):
-                    TikTokUploadSheet(zernio: zernio, gemini: gemini, fileURL: url) { caption, scheduledFor, comment, duet, stitch in
+                    TikTokUploadSheet(zernio: zernio, fileURL: url) { caption, scheduledFor, comment, duet, stitch in
                         activeSheet = nil
                         startZernioUpload(
                             fileURL: url,
@@ -926,15 +924,14 @@ private struct EnhanceHomeView: View {
 
 private struct TikTokUploadSheet: View {
     @ObservedObject var zernio: ZernioStore
-    @ObservedObject var gemini: GeminiStore
     let fileURL: URL
     let onSubmit: (String, Date?, Bool, Bool, Bool) -> Void
 
     @Environment(\.dismiss) private var dismiss
     @State private var caption = ""
-    @State private var isGeneratingCaption = false
-    @State private var captionError: String?
-    @State private var captionInfo: String?
+    @State private var isAutoFillingCaption = false
+    @State private var hasAutoFilledCaption = false
+    @State private var localCaptionTag: String?
     @State private var isScheduled = false
     @State private var scheduledDate = Date().addingTimeInterval(3600)
     @State private var allowComment = true
@@ -969,52 +966,25 @@ private struct TikTokUploadSheet: View {
                 Section("Video Caption") {
                     TextEditor(text: $caption)
                         .frame(minHeight: 85)
-                    Text("Optional • Up to 2,200 characters (hashtags supported).")
-                        .font(.caption2).foregroundStyle(.secondary)
-
-                    if gemini.isConfigured {
-                        Button {
-                            generateAutoCaption()
-                        } label: {
-                            HStack(spacing: 8) {
-                                if isGeneratingCaption {
-                                    ProgressView().controlSize(.small)
-                                    Text("Generating caption & hashtags...")
-                                } else {
-                                    Image(systemName: "sparkles")
-                                    Text(
-                                        caption.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                                            ? "Auto Caption & 5 Hashtags (Gemini)"
-                                            : "Regenerate Caption & 5 Hashtags"
-                                    )
-                                }
-                            }
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.cyan)
-                            .frame(maxWidth: .infinity)
-                        }
-                        .disabled(isGeneratingCaption)
-                    } else {
+                    if isAutoFillingCaption {
                         HStack(spacing: 6) {
-                            Image(systemName: "key.fill")
-                                .foregroundStyle(.secondary)
-                            Text("Add Gemini API Key in Settings to enable Auto Caption.")
-                                .font(.caption)
+                            ProgressView().controlSize(.mini)
+                            Text("Preparing local caption & 5 hashtags...")
+                                .font(.caption2)
                                 .foregroundStyle(.secondary)
                         }
-                    }
-
-                    if let info = captionInfo {
-                        Text(info)
+                    } else if let tag = localCaptionTag {
+                        Text("Auto-filled on-device • \(tag) • Editable")
                             .font(.caption2)
-                            .foregroundStyle(.green)
-                    }
-
-                    if let err = captionError {
-                        Text(err)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Text("Optional • Up to 2,200 characters (hashtags supported).")
                             .font(.caption2)
-                            .foregroundStyle(.red)
+                            .foregroundStyle(.secondary)
                     }
+                }
+                .task {
+                    await autoFillLocalCaption()
                 }
 
                 Section("Publish Schedule") {
@@ -1072,36 +1042,17 @@ private struct TikTokUploadSheet: View {
         }
     }
 
-    private func generateAutoCaption() {
-        guard gemini.isConfigured else { return }
-        UIApplication.shared.sendAction(
-            #selector(UIResponder.resignFirstResponder),
-            to: nil, from: nil, for: nil
-        )
-        isGeneratingCaption = true
-        captionError = nil
-        captionInfo = nil
-        let key = gemini.apiKey
-        let model = gemini.selectedModel
-        let url = fileURL
-        Task {
-            do {
-                let result = try await GeminiCaptioner.generateCaption(
-                    for: url,
-                    apiKey: key,
-                    model: model
-                )
-                await MainActor.run {
-                    caption = result.formattedText
-                    captionInfo = "Generated from \(result.frameCount) frames (\(result.modelUsed))"
-                    isGeneratingCaption = false
-                }
-            } catch {
-                await MainActor.run {
-                    captionError = error.localizedDescription
-                    isGeneratingCaption = false
-                }
-            }
+    @MainActor
+    private func autoFillLocalCaption() async {
+        guard !hasAutoFilledCaption else { return }
+        hasAutoFilledCaption = true
+        guard caption.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        isAutoFillingCaption = true
+        let result = await LocalCaptioner.generateCaption(for: fileURL)
+        if caption.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            caption = result.formattedText
+            localCaptionTag = result.categoryLabel
         }
+        isAutoFillingCaption = false
     }
 }
